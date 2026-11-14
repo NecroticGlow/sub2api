@@ -180,7 +180,6 @@
 </template>
 
 <script setup lang="ts">
-import { userGroupName, platformLabel } from '@/utils/userPlatformColors'
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PricingRow from './PricingRow.vue'
@@ -196,7 +195,7 @@ import {
 import type { UserPricingInterval, UserSupportedModel, UserSupportedModelPricing } from '@/api/channels'
 import PlatformIcon from '@/components/common/UserPlatformIcon.vue'
 import type { GroupPlatform } from '@/types'
-import { platformBadgeClass, platformBorderClass, platformBadgeLightClass } from '@/utils/userPlatformColors'
+import { platformBadgeClass, platformBorderClass, platformBadgeLightClass, platformLabel } from '@/utils/userPlatformColors'
 
 const props = withDefaults(
   defineProps<{
