@@ -51,12 +51,13 @@ func TestChatEnvelopeProtocolConversions(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+protocol, nil)
 			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(clineEnvelopeFixture))}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+			account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
 			var result *OpenAIForwardResult
 			var err error
 			if protocol == "responses" {
-				result, err = svc.bufferChatCompletionsAsResponses(c, resp, "deepseek-v4.1-flash", nil, nil, false, nil, "deepseek-v4.1-flash", "cline-pass/deepseek-v4.1-flash", nil, nil, false, time.Now(), false, nil)
+				result, err = svc.bufferChatCompletionsAsResponses(c, resp, account, "deepseek-v4.1-flash", nil, nil, false, nil, "deepseek-v4.1-flash", "cline-pass/deepseek-v4.1-flash", nil, nil, false, time.Now(), false, nil)
 			} else {
-				result, err = svc.bufferChatCompletionsAsAnthropic(c, resp, "deepseek-v4.1-flash", "deepseek-v4.1-flash", "cline-pass/deepseek-v4.1-flash", nil, nil, time.Now())
+				result, err = svc.bufferChatCompletionsAsAnthropic(c, resp, account, "deepseek-v4.1-flash", "deepseek-v4.1-flash", "cline-pass/deepseek-v4.1-flash", nil, nil, time.Now())
 			}
 			require.NoError(t, err)
 			require.Equal(t, 80, result.Usage.InputTokens)
@@ -88,7 +89,8 @@ func TestChatEnvelopeAccountTest(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/test", nil)
-	err := (&AccountTestService{}).processOpenAIChatCompletionsStream(c, strings.NewReader("data: "+clineEnvelopeFixture+"\n\ndata: [DONE]\n\n"))
+	account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	err := (&AccountTestService{}).processOpenAIChatCompletionsStream(c, strings.NewReader("data: "+clineEnvelopeFixture+"\n\ndata: [DONE]\n\n"), account)
 	require.NoError(t, err)
 	require.Contains(t, rec.Body.String(), `"type":"content","text":"9"`)
 	require.Contains(t, rec.Body.String(), `"success":true`)

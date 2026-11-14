@@ -18,6 +18,8 @@ type PelicanManualRecord struct {
 	CreatedAt       string            `json:"createdAt"`
 	QuestionKind    string            `json:"questionKind,omitempty"`
 	Prompt          string            `json:"prompt"`
+	ActualPrompt    string            `json:"actualPrompt,omitempty"`
+	PelicanQuestion *PelicanQuestion  `json:"pelicanQuestion,omitempty"`
 	ModelID         string            `json:"modelId"`
 	ReasoningEffort string            `json:"reasoningEffort"`
 	Runs            []json.RawMessage `json:"runs"`

@@ -155,8 +155,16 @@ func (s *AccountTestService) doOpenAIAccountTestUpstream(
 		if s.pluginManager != nil {
 			response, handled, err := s.pluginManager.RoundTripOpenAIOAuth(attemptRequest.Context(), attemptRequest, proxyURL, account)
 			if handled {
+				if options, ok := pelicanTestOptionsFromContext(attemptRequest.Context()); ok && options.nativeOAuthTransport != nil && !IsAstraSourceAcquisition(attemptRequest.Context()) {
+					*options.nativeOAuthTransport = false
+				}
 				return response, err
 			}
+		}
+		// Ticket admission (including donor tickets) and handled plugin requests
+		// returned above. Only this native transport may certify an own OAuth 401.
+		if options, ok := pelicanTestOptionsFromContext(attemptRequest.Context()); ok && options.nativeOAuthTransport != nil && !IsAstraSourceAcquisition(attemptRequest.Context()) {
+			*options.nativeOAuthTransport = true
 		}
 		if useTLSFallback {
 			return timedAccountTestUpstream(s.httpUpstream).DoWithTLS(

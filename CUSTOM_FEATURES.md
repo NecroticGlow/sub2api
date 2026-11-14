@@ -1,7 +1,7 @@
 # 自定义功能清单与升级保护
 
-最后核对：2026-11-01。当前上游基线：`ranxi2001/sub2api` 正式 tag `v2.19.0`
-（`55da3ead72ce6f6126a977c75abf72cb4ad3f394`）。
+最后核对：2026-11-14。当前上游基线：`ranxi2001/sub2api` 正式 tag `v2.21.2`
+（`dbed7697aa56e76c6eb48c4914fa441496b67bdd`）。
 维护仓库：`NecroticGlow/sub2api`，发布分支：`main`。
 
 这是后续 AI 和维护者同步源码前必须阅读的清单。代码和测试是实际行为的
@@ -21,11 +21,12 @@
 | CCS/CC Switch 导入 | 导入的 API 端点固定为 `https://wanwuplus.com`；官网地址跟随当前网站。支持 Claude/Codex/OpenCode 等现有导入配置，不把官网地址也写死。 | `frontend/src/utils/ccswitchImport.ts`、对应 utils tests |
 | CCS 模型加载 | 使用已登录的同源 `/api/v1/keys/:id/models` 接口，严格检查 Key 归属、当前分组及用户模型权限；只读元数据不占用生成并发，网关原有并发准入不变。不携带站点 Key 跨域请求 `/v1/models`，避免反代 302 丢认证头及 CORS 拦截。弹窗初始已打开也须加载，切 Key 取消旧请求；兼容 OpenAI/Codex 模型格式，保留手填、8 秒超时、错误提示与重试。导出的 API 地址仍固定为 wanwuplus.com，不改全局 CORS。 | `api_key_model_discovery.go`（service/handler）、user routes、`CcSwitchImportModal.vue`、对应 tests |
 | Codex 唯一设备 | 默认账号唯一设备模式；稳定派生指纹，保留显式关闭及其他模式，不在升级时退回多设备随机身份。 | `backend/internal/service/openai_codex_fingerprint.go`、fingerprint tests；账号编辑入口 |
+| Codex 同步模型 | OpenAI OAuth 的「同步最新模型」仅采用目录中可见的 `gpt-6-astra`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`。成功取得目录后也提供已接入的 `gpt-image-2`、`gpt-image-2.6-flare`、`gpt-image-2.6-sunburst`，尊重上游明确隐藏或退役标记。绘图资格由上游账号决定。OpenAI API Key 和 Excel BPS 维持各自的模型发现方式。 | `backend/internal/service/upstream_models.go`、`upstream_models_test.go` |
 | Codex 额度透支 | 保留全局和账号级开关、业务流量探测、恢复周期和残留限流清理；不能用上游二进制覆盖定制。启用与限制详见旧专项文档，但当前代码/配置优先。 | `openai_codex_quota_overdraft*.go`、对应 tests、`account_test_codex_overdraft.go` |
 | 账号导入继承记录 | 账号名和邮箱完全相同，Team 还要求空间 ID 相同，RT 轮换时复用旧身份/记录；不能按相似名字合并不同账号。 | `backend/internal/handler/admin/account_codex_import.go`、对应 import tests |
 | 降智/质量测试 | 以 ranxi 完整实现为基础，保留糖果、鹈鹕、定时质量操作及不联网知识题。账号智商测试与质量规则均可选择中文数码知识题和日本首相题；替换旧英文提示词，要求不联网/不用工具/不猜测/不加免责声明，未知项仅写 uncertain。参考答案由管理员指定（iPhone 17 series、2025-09-09 公布、2025-09-19 开售、RTX 5090、Android 16、macOS Tahoe 26、Windows 11 25H2；日本首相为高市早苗），不是实时最新事实查询。切换题目须同步参考答案，不把生成完成等同质量通过；知识题仅走账号渠道，不走 BPS 糖果专用渠道。 | `frontend/src/utils/intelligenceTest.ts`、`IQTestModal.vue`、`AccountQualityView.vue`、Pelican service/schedule/quality tests |
 | 测试历史共享 | 手工测试历史服务端持久化至账号 extra 的 `pelican_manual_history`，最多 8 条；其他管理员可见，不仅存浏览器；保留当前实现的 usage/费用展示。手工显示历史不是权威账单。 | `backend/internal/service/pelican_manual_history.go`、history tests、`pelican_test_usage.go`、IQTestModal |
-| 使用记录延迟统计展示 | 管理员使用记录页的 HTTP attempt 延迟分组默认关闭，可用筛选栏开关显示；关闭时卸载面板、取消待处理请求，不继续获取该聚合统计。不关闭后台用量/时序采集，不改变计费、调度或运维页展示。 | `frontend/src/views/admin/UsageView.vue`、对应 tests |
+| 使用记录延迟统计展示 | 管理员使用记录页默认进入用量标签，HTTP attempt 延迟分组仅在选中上游延迟标签时加载。离开标签会卸载面板并取消待处理请求。后台用量、时序采集及运维页独立于该标签。 | `frontend/src/views/admin/UsageView.vue`、对应 tests |
 | 自定义首页 | 保留 Wanwu 首页、品牌和模型广场定制，不被上游首页覆盖。 | `frontend/src/components/home/WanwuHome.vue`、对应 tests、首页/模型广场入口 |
 | OpenCode 用户侧品牌 | 用户侧分组、平台徽章、模型广场、订阅及导出配置的 OpenCode 渠道显示为 DeepSeek，使用 DeepSeek 色和图标；账号管理仍保留真实 OpenCode 身份。仅展示别名，底层 platform、模型 ID、协议、调度、计费与账号配置不变；OpenCode 客户端导入选项不改名。 | `userPlatformColors.ts`、`UserPlatformIcon.vue`、`UserGroupBadge.vue`、用户侧入口与 branding tests |
 | OpenCode Go 用量 | 保留官方窗口查询、主动刷新/自动刷新、同 Key 组共享、活动防抖、超窗刷新、7d/1m 显示和 lite DTO 字段；账号更新不得清掉托管用量状态。 | OpenCode Go service、repository/DTO、AccountUsageCell 与对应 tests |
@@ -179,6 +180,12 @@ Vision Exp 当前按 V4.1 Flash 档，别名/第三方 slug 映射以测试为�
   回归覆盖查询/消费合同、拒绝未确认/过期卡、重复消费和前端显示。验收不使用真实重置卡。
 
 ## 同步与发布检查表
+
+### v2.21.2 同步（2026-11-14）
+
+- 从 v2.19.0 合并正式版。保留 Key 后备分组、Live 分组并发和面板模型发现，并接入上游 Key 模型映射、推理强度及单请求上下文限制。合并后的鉴权快照使用 v35。
+- 重新生成 Ent 和 Wire，保留账号级 429 预算、DeepSeek 与 OpenGo 混合调度、ClinePass 包装解码及两道中文知识题。共享手工历史支持保存上游随机鹈鹕题快照。
+- 本次跨版本新增迁移包括用量索引、12 小时缓存写入价格及 323–342 号迁移。部署前用隔离 PostgreSQL 验证升级。数据库迁移文件沿用上游内容和完整文件名。
 
 ### v2.19.0 同步（2026-10-31）
 

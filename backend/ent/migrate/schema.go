@@ -19,6 +19,10 @@ var (
 		{Name: "key", Type: field.TypeString, Unique: true, Size: 128},
 		{Name: "name", Type: field.TypeString, Size: 100},
 		{Name: "status", Type: field.TypeString, Size: 20, Default: "active"},
+		{Name: "model_mapping", Type: field.TypeJSON},
+		{Name: "reasoning_effort", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "allow_long_context", Type: field.TypeBool, Default: true},
+		{Name: "context_token_limit", Type: field.TypeInt, Default: 0},
 		{Name: "last_used_at", Type: field.TypeTime, Nullable: true},
 		{Name: "ip_whitelist", Type: field.TypeJSON, Nullable: true},
 		{Name: "ip_blacklist", Type: field.TypeJSON, Nullable: true},
@@ -46,19 +50,19 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "api_keys_groups_api_keys",
-				Columns:    []*schema.Column{APIKeysColumns[23]},
+				Columns:    []*schema.Column{APIKeysColumns[27]},
 				RefColumns: []*schema.Column{GroupsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 			{
 				Symbol:     "api_keys_groups_fallback_api_keys",
-				Columns:    []*schema.Column{APIKeysColumns[24]},
+				Columns:    []*schema.Column{APIKeysColumns[28]},
 				RefColumns: []*schema.Column{GroupsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 			{
 				Symbol:     "api_keys_users_api_keys",
-				Columns:    []*schema.Column{APIKeysColumns[25]},
+				Columns:    []*schema.Column{APIKeysColumns[29]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -67,17 +71,17 @@ var (
 			{
 				Name:    "apikey_user_id",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[25]},
+				Columns: []*schema.Column{APIKeysColumns[29]},
 			},
 			{
 				Name:    "apikey_group_id",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[23]},
+				Columns: []*schema.Column{APIKeysColumns[27]},
 			},
 			{
 				Name:    "apikey_fallback_group_id",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[24]},
+				Columns: []*schema.Column{APIKeysColumns[28]},
 			},
 			{
 				Name:    "apikey_status",
@@ -92,17 +96,17 @@ var (
 			{
 				Name:    "apikey_last_used_at",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[8]},
+				Columns: []*schema.Column{APIKeysColumns[12]},
 			},
 			{
 				Name:    "apikey_quota_quota_used",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[11], APIKeysColumns[12]},
+				Columns: []*schema.Column{APIKeysColumns[15], APIKeysColumns[16]},
 			},
 			{
 				Name:    "apikey_expires_at",
 				Unique:  false,
-				Columns: []*schema.Column{APIKeysColumns[13]},
+				Columns: []*schema.Column{APIKeysColumns[17]},
 			},
 		},
 	}
@@ -1119,6 +1123,258 @@ var (
 			},
 		},
 	}
+	// LotteryAccountsColumns holds the columns for the "lottery_accounts" table.
+	LotteryAccountsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "user_id", Type: field.TypeInt64},
+		{Name: "total_units", Type: field.TypeInt64, Default: 0},
+		{Name: "earned", Type: field.TypeInt64, Default: 0},
+		{Name: "used", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LotteryAccountsTable holds the schema information for the "lottery_accounts" table.
+	LotteryAccountsTable = &schema.Table{
+		Name:       "lottery_accounts",
+		Columns:    LotteryAccountsColumns,
+		PrimaryKey: []*schema.Column{LotteryAccountsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotteryaccount_pool_id_user_id",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryAccountsColumns[1], LotteryAccountsColumns[2]},
+			},
+			{
+				Name:    "lotteryaccount_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryAccountsColumns[2]},
+			},
+		},
+	}
+	// LotteryContributionsColumns holds the columns for the "lottery_contributions" table.
+	LotteryContributionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "user_id", Type: field.TypeInt64},
+		{Name: "source_type", Type: field.TypeString, Size: 20},
+		{Name: "source_id", Type: field.TypeString, Size: 128},
+		{Name: "amount_units", Type: field.TypeInt64},
+		{Name: "net_units", Type: field.TypeInt64},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LotteryContributionsTable holds the schema information for the "lottery_contributions" table.
+	LotteryContributionsTable = &schema.Table{
+		Name:       "lottery_contributions",
+		Columns:    LotteryContributionsColumns,
+		PrimaryKey: []*schema.Column{LotteryContributionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotterycontribution_pool_id_source_type_source_id",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryContributionsColumns[1], LotteryContributionsColumns[3], LotteryContributionsColumns[4]},
+			},
+			{
+				Name:    "lotterycontribution_user_id_pool_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryContributionsColumns[2], LotteryContributionsColumns[1]},
+			},
+			{
+				Name:    "lotterycontribution_source_type_source_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryContributionsColumns[3], LotteryContributionsColumns[4]},
+			},
+		},
+	}
+	// LotteryDrawsColumns holds the columns for the "lottery_draws" table.
+	LotteryDrawsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "user_id", Type: field.TypeInt64},
+		{Name: "prize_id", Type: field.TypeInt64},
+		{Name: "request_key", Type: field.TypeString, Size: 128},
+		{Name: "prize_snapshot", Type: field.TypeJSON},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// LotteryDrawsTable holds the schema information for the "lottery_draws" table.
+	LotteryDrawsTable = &schema.Table{
+		Name:       "lottery_draws",
+		Columns:    LotteryDrawsColumns,
+		PrimaryKey: []*schema.Column{LotteryDrawsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotterydraw_user_id_request_key",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryDrawsColumns[2], LotteryDrawsColumns[4]},
+			},
+			{
+				Name:    "lotterydraw_pool_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryDrawsColumns[1], LotteryDrawsColumns[6]},
+			},
+			{
+				Name:    "lotterydraw_user_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryDrawsColumns[2], LotteryDrawsColumns[6]},
+			},
+		},
+	}
+	// LotteryInvitationsColumns holds the columns for the "lottery_invitations" table.
+	LotteryInvitationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "inviter_id", Type: field.TypeInt64},
+		{Name: "invitee_id", Type: field.TypeInt64, Nullable: true},
+		{Name: "visitor_key", Type: field.TypeString, Size: 64},
+		{Name: "ip_address", Type: field.TypeString, Size: 45},
+		{Name: "country", Type: field.TypeString, Size: 2, Default: ""},
+		{Name: "net_units", Type: field.TypeInt64, Default: 0},
+		{Name: "qualified", Type: field.TypeBool, Default: false},
+		{Name: "inviter_awarded", Type: field.TypeBool, Default: false},
+		{Name: "invitee_awarded", Type: field.TypeBool, Default: false},
+		{Name: "registered_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LotteryInvitationsTable holds the schema information for the "lottery_invitations" table.
+	LotteryInvitationsTable = &schema.Table{
+		Name:       "lottery_invitations",
+		Columns:    LotteryInvitationsColumns,
+		PrimaryKey: []*schema.Column{LotteryInvitationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotteryinvitation_pool_id_visitor_key",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryInvitationsColumns[1], LotteryInvitationsColumns[4]},
+			},
+			{
+				Name:    "lotteryinvitation_pool_id_invitee_id",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryInvitationsColumns[1], LotteryInvitationsColumns[3]},
+			},
+			{
+				Name:    "lotteryinvitation_inviter_id_pool_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryInvitationsColumns[2], LotteryInvitationsColumns[1]},
+			},
+			{
+				Name:    "lotteryinvitation_invitee_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryInvitationsColumns[3]},
+			},
+			{
+				Name:    "lotteryinvitation_pool_id_ip_address_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryInvitationsColumns[1], LotteryInvitationsColumns[5], LotteryInvitationsColumns[12]},
+			},
+		},
+	}
+	// LotteryInviteLinksColumns holds the columns for the "lottery_invite_links" table.
+	LotteryInviteLinksColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "user_id", Type: field.TypeInt64},
+		{Name: "code", Type: field.TypeString, Unique: true, Size: 64},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// LotteryInviteLinksTable holds the schema information for the "lottery_invite_links" table.
+	LotteryInviteLinksTable = &schema.Table{
+		Name:       "lottery_invite_links",
+		Columns:    LotteryInviteLinksColumns,
+		PrimaryKey: []*schema.Column{LotteryInviteLinksColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotteryinvitelink_pool_id_user_id",
+				Unique:  true,
+				Columns: []*schema.Column{LotteryInviteLinksColumns[1], LotteryInviteLinksColumns[2]},
+			},
+		},
+	}
+	// LotteryLedgerColumns holds the columns for the "lottery_ledger" table.
+	LotteryLedgerColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "user_id", Type: field.TypeInt64},
+		{Name: "action", Type: field.TypeString, Size: 20},
+		{Name: "source_type", Type: field.TypeString, Size: 20},
+		{Name: "source_id", Type: field.TypeString, Size: 128},
+		{Name: "amount_units", Type: field.TypeInt64},
+		{Name: "ticket_delta", Type: field.TypeInt64},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// LotteryLedgerTable holds the schema information for the "lottery_ledger" table.
+	LotteryLedgerTable = &schema.Table{
+		Name:       "lottery_ledger",
+		Columns:    LotteryLedgerColumns,
+		PrimaryKey: []*schema.Column{LotteryLedgerColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotteryledger_pool_id_user_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryLedgerColumns[1], LotteryLedgerColumns[2], LotteryLedgerColumns[8]},
+			},
+			{
+				Name:    "lotteryledger_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryLedgerColumns[2]},
+			},
+		},
+	}
+	// LotteryPoolsColumns holds the columns for the "lottery_pools" table.
+	LotteryPoolsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "name", Type: field.TypeString, Size: 100},
+		{Name: "mode", Type: field.TypeString, Size: 20},
+		{Name: "invite_config", Type: field.TypeJSON, Nullable: true},
+		{Name: "threshold_units", Type: field.TypeInt64},
+		{Name: "grant_enabled", Type: field.TypeBool, Default: false},
+		{Name: "draw_enabled", Type: field.TypeBool, Default: false},
+		{Name: "rule_locked", Type: field.TypeBool, Default: false},
+		{Name: "sort_order", Type: field.TypeInt, Default: 0},
+		{Name: "activated_at", Type: field.TypeTime, Nullable: true},
+		{Name: "deleted_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LotteryPoolsTable holds the schema information for the "lottery_pools" table.
+	LotteryPoolsTable = &schema.Table{
+		Name:       "lottery_pools",
+		Columns:    LotteryPoolsColumns,
+		PrimaryKey: []*schema.Column{LotteryPoolsColumns[0]},
+	}
+	// LotteryPrizesColumns holds the columns for the "lottery_prizes" table.
+	LotteryPrizesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "pool_id", Type: field.TypeInt64},
+		{Name: "name", Type: field.TypeString, Size: 100},
+		{Name: "kind", Type: field.TypeString, Size: 20},
+		{Name: "weight", Type: field.TypeInt64},
+		{Name: "stock", Type: field.TypeInt64, Default: -1},
+		{Name: "enabled", Type: field.TypeBool, Default: true},
+		{Name: "sort_order", Type: field.TypeInt, Default: 0},
+		{Name: "amount_units", Type: field.TypeInt64, Default: 0},
+		{Name: "plan_id", Type: field.TypeInt64, Default: 0},
+		{Name: "plan_name", Type: field.TypeString, Default: ""},
+		{Name: "group_id", Type: field.TypeInt64, Default: 0},
+		{Name: "validity_days", Type: field.TypeInt, Default: 0},
+		{Name: "text", Type: field.TypeString, Default: ""},
+		{Name: "deleted_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LotteryPrizesTable holds the schema information for the "lottery_prizes" table.
+	LotteryPrizesTable = &schema.Table{
+		Name:       "lottery_prizes",
+		Columns:    LotteryPrizesColumns,
+		PrimaryKey: []*schema.Column{LotteryPrizesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lotteryprize_pool_id",
+				Unique:  false,
+				Columns: []*schema.Column{LotteryPrizesColumns[1]},
+			},
+		},
+	}
 	// PaymentAuditLogsColumns holds the columns for the "payment_audit_logs" table.
 	PaymentAuditLogsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -1256,6 +1512,8 @@ var (
 		{Name: "payment_mode", Type: field.TypeString, Size: 20, Default: ""},
 		{Name: "sort_order", Type: field.TypeInt, Default: 0},
 		{Name: "limits", Type: field.TypeString, Default: "", SchemaType: map[string]string{"postgres": "text"}},
+		{Name: "fee_rate", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(5,2)"}},
+		{Name: "method_fee_rates", Type: field.TypeJSON},
 		{Name: "refund_enabled", Type: field.TypeBool, Default: false},
 		{Name: "allow_user_refund", Type: field.TypeBool, Default: false},
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
@@ -1685,6 +1943,8 @@ var (
 		{Name: "cache_read_tokens", Type: field.TypeInt, Default: 0},
 		{Name: "cache_creation_5m_tokens", Type: field.TypeInt, Default: 0},
 		{Name: "cache_creation_1h_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "cache_creation_30m_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "cache_creation_12h_tokens", Type: field.TypeInt, Default: 0},
 		{Name: "input_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
 		{Name: "output_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
 		{Name: "cache_creation_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
@@ -1727,31 +1987,31 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_logs_api_keys_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[45]},
+				Columns:    []*schema.Column{UsageLogsColumns[47]},
 				RefColumns: []*schema.Column{APIKeysColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
 				Symbol:     "usage_logs_accounts_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[46]},
+				Columns:    []*schema.Column{UsageLogsColumns[48]},
 				RefColumns: []*schema.Column{AccountsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
 				Symbol:     "usage_logs_groups_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[47]},
+				Columns:    []*schema.Column{UsageLogsColumns[49]},
 				RefColumns: []*schema.Column{GroupsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 			{
 				Symbol:     "usage_logs_users_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[48]},
+				Columns:    []*schema.Column{UsageLogsColumns[50]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
 				Symbol:     "usage_logs_user_subscriptions_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[49]},
+				Columns:    []*schema.Column{UsageLogsColumns[51]},
 				RefColumns: []*schema.Column{UserSubscriptionsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -1760,32 +2020,32 @@ var (
 			{
 				Name:    "usagelog_user_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[48]},
+				Columns: []*schema.Column{UsageLogsColumns[50]},
 			},
 			{
 				Name:    "usagelog_api_key_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[45]},
+				Columns: []*schema.Column{UsageLogsColumns[47]},
 			},
 			{
 				Name:    "usagelog_account_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[46]},
+				Columns: []*schema.Column{UsageLogsColumns[48]},
 			},
 			{
 				Name:    "usagelog_group_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[47]},
+				Columns: []*schema.Column{UsageLogsColumns[49]},
 			},
 			{
 				Name:    "usagelog_subscription_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[49]},
+				Columns: []*schema.Column{UsageLogsColumns[51]},
 			},
 			{
 				Name:    "usagelog_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[44]},
+				Columns: []*schema.Column{UsageLogsColumns[46]},
 			},
 			{
 				Name:    "usagelog_model",
@@ -1805,17 +2065,17 @@ var (
 			{
 				Name:    "usagelog_user_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[48], UsageLogsColumns[44]},
+				Columns: []*schema.Column{UsageLogsColumns[50], UsageLogsColumns[46]},
 			},
 			{
 				Name:    "usagelog_api_key_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[45], UsageLogsColumns[44]},
+				Columns: []*schema.Column{UsageLogsColumns[47], UsageLogsColumns[46]},
 			},
 			{
 				Name:    "usagelog_group_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[47], UsageLogsColumns[44]},
+				Columns: []*schema.Column{UsageLogsColumns[49], UsageLogsColumns[46]},
 			},
 		},
 	}
@@ -2143,6 +2403,14 @@ var (
 		GroupsTable,
 		IdempotencyRecordsTable,
 		IdentityAdoptionDecisionsTable,
+		LotteryAccountsTable,
+		LotteryContributionsTable,
+		LotteryDrawsTable,
+		LotteryInvitationsTable,
+		LotteryInviteLinksTable,
+		LotteryLedgerTable,
+		LotteryPoolsTable,
+		LotteryPrizesTable,
 		PaymentAuditLogsTable,
 		PaymentOrdersTable,
 		PaymentProviderInstancesTable,
@@ -2240,6 +2508,30 @@ func init() {
 	IdentityAdoptionDecisionsTable.ForeignKeys[1].RefTable = PendingAuthSessionsTable
 	IdentityAdoptionDecisionsTable.Annotation = &entsql.Annotation{
 		Table: "identity_adoption_decisions",
+	}
+	LotteryAccountsTable.Annotation = &entsql.Annotation{
+		Table: "lottery_accounts",
+	}
+	LotteryContributionsTable.Annotation = &entsql.Annotation{
+		Table: "lottery_contributions",
+	}
+	LotteryDrawsTable.Annotation = &entsql.Annotation{
+		Table: "lottery_draws",
+	}
+	LotteryInvitationsTable.Annotation = &entsql.Annotation{
+		Table: "lottery_invitations",
+	}
+	LotteryInviteLinksTable.Annotation = &entsql.Annotation{
+		Table: "lottery_invite_links",
+	}
+	LotteryLedgerTable.Annotation = &entsql.Annotation{
+		Table: "lottery_ledger",
+	}
+	LotteryPoolsTable.Annotation = &entsql.Annotation{
+		Table: "lottery_pools",
+	}
+	LotteryPrizesTable.Annotation = &entsql.Annotation{
+		Table: "lottery_prizes",
 	}
 	PaymentAuditLogsTable.Annotation = &entsql.Annotation{
 		Table: "payment_audit_logs",

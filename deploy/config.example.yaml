@@ -9,6 +9,10 @@ runtime:
   # Optional direct origin for this process's temporary BPS image capabilities.
   # Empty keeps the shared setting. Must resolve to this node, not a shared LB.
   image_relay_owner_origin: ""
+  # Seconds to wait for Pod response headers after writing a forwarded request.
+  # 0 adds no forwarding deadline; the request context and Pod upstream budgets apply.
+  # Allowed 0..86400; restart required. Signed health probes keep their separate 3s budget.
+  serverless_response_header_timeout: 0
   # Opt-in native store=false WS safety gate; no node routing or replay.
   # Each process must use a unique, stable node_id; boot identity is generated.
   ws_node_owner:
@@ -285,12 +289,18 @@ gateway:
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
-  # OpenAI/Codex upstream response header timeout (seconds; default 20, 0=disabled)
-  # OpenAI/Codex 等待上游响应头超时时间（秒；默认 20，0=禁用本地响应头超时）
+  # OpenAI/Codex upstream response header timeout (seconds; default 0=disabled; positive values opt in)
+  # OpenAI/Codex 等待上游响应头超时时间（秒；默认 0=禁用，显式配置正数以启用）
+  # Saved admin enabled/disabled settings and seconds override this default.
+  # 后台已保存的启用/禁用状态与秒数优先；默认禁用时保留 20 秒供手动启用。
   # Starts after upload; slow nonstream/SSE headers can time out. Submitted requests are not replayed.
   # 已提交请求超时后终止，不表示上游停止执行或费用为零；已收到响应头的正文流不受此计时器影响。
   # 0 disables this timer without inheriting the generic 600s timeout.
-  openai_response_header_timeout: 20
+  openai_response_header_timeout: 0
+  # Optional cross-account attempt for complete, delivered encrypted agent history.
+  # 默认严格；true 不保证密文兼容，不解除权限/额度/并发和交付安全检查。
+  # 所有节点统一配置、排空旧 WS 后重启；详见 docs/encrypted-agent-owner-policy.md。
+  disable_encrypted_agent_owner_binding: false
   # Grok text Responses first-byte timeout (seconds, 0=disabled; default 120)
   # Grok 文本 Responses 首字节超时时间（秒，0=禁用；默认 120）
   grok_response_header_timeout: 120
@@ -301,6 +311,9 @@ gateway:
   # Pre-output attempt staging is capped at 8 MiB; overflow fails over without exposing partial SSE data.
   # 首次输出前的单次尝试暂存上限为 8 MiB；溢出时切号且不暴露不完整 SSE 数据。
   openai_first_output_timeout_seconds: 0
+  # Trusted OpenAI OAuth plugin metadata delivery; opt-in and requires a compatible signed plugin.
+  # 提前提交会缩小首正文前的故障切换窗口；元数据不改变语义 TTFT。
+  openai_plugin_sse_early_events_enabled: false
   # Opt-in HTTP upload/submission deadline shared across account/proxy retries.
   # accounts.extra.openai_upload_timeout_seconds overrides it (0 disables).
   openai_upload_timeout_seconds: 0
@@ -311,6 +324,10 @@ gateway:
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456
+  # Shared ingress buffer budget; final bodies stay reserved throughout long responses.
+  # Unset: 1/4 of min(RAM, cgroup limit, GOMEMLIMIT), at least 1 GiB.
+  # 显式值含 0 保留；0 禁用。未设置时按内存自动计算；参见 EDGE_SECURITY.md。
+  # request_body_memory_budget_bytes: 1073741824
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432
@@ -545,6 +562,10 @@ gateway:
       upstream_cost: 0.0
   # OpenAI 高级调度器补充配置
   openai_scheduler:
+    # 指定分组的 OpenAI 文本会话严格固定账号。默认空；不改变其他分组。
+    # 已绑定账号满载时等待，停用/失败时返回错误，不跨账号回退；需稳定 session_id/prompt_cache_key。
+    # 绑定沿用 sticky_session_ttl_seconds；配置在所有处理该分组请求的节点保持一致。
+    strict_session_affinity_group_ids: []
     # 是否允许 session_hash sticky 在账号健康度恶化时临时逃逸；false 可一键回退旧行为
     sticky_escape_enabled: true
     # TTFT EWMA 超过该阈值（毫秒）时跳过 sticky，默认 15s，避免轻微抖动就逃逸
@@ -607,6 +628,16 @@ gateway:
   # Concurrency slot expiration time (minutes)
   # 并发槽位过期时间（分钟）
   concurrency_slot_ttl_minutes: 30
+  # Dedicated expiration for regular API key concurrency slots (seconds).
+  # 0 = inherit concurrency_slot_ttl_minutes (default; upgrading alone changes
+  # nothing). Explicit values must be at least 30 seconds. Applies only to the
+  # shared Redis implementation; account/user slots, Live leases and the
+  # regional concurrency authority are unaffected.
+  # 普通 API Key 并发槽位的独立过期时间（秒）。0 表示继承
+  # concurrency_slot_ttl_minutes（默认，仅升级不改变行为）；显式设置时不低于
+  # 30 秒。仅作用于普通共享 Redis 实现；account/user 槽位、Live 租约及
+  # regional authority 不受影响。
+  api_key_slot_ttl_seconds: 0
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,10 @@ type UpstreamModelCatalog struct {
 	Warnings             []UpstreamModelSyncWarning       `json:"warnings,omitempty"`
 	DiscoverySource      string                           `json:"discovery_source,omitempty"`
 	GrokModelDiagnostics *GrokModelDiagnostics            `json:"grok_model_diagnostics,omitempty"`
+	Applied              bool                             `json:"applied,omitempty"`
+	Changed              bool                             `json:"changed,omitempty"`
+	Skipped              string                           `json:"skipped,omitempty"`
+	NextSyncAt           *time.Time                       `json:"next_sync_at,omitempty"`
 }
 
 // upstreamModelListFetchResult is the live model list plus an optional Grok
@@ -260,7 +265,22 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	} else if saveErr := s.saveGrokCatalogObservation(ctx, account, grokObservation); saveErr != nil {
 		return nil, newUpstreamModelSyncInternalError("Failed to save upstream model catalog", saveErr)
 	}
-	catalog := &UpstreamModelCatalog{Models: models, Metadata: make(map[string]UpstreamModelMetadata)}
+	if account != nil {
+		filtered := make([]string, 0, len(models))
+		for _, model := range models {
+			if !isHiddenOpenAISubscriptionModel(account, model) {
+				filtered = append(filtered, model)
+			}
+		}
+		models = filtered
+	}
+	catalog := &UpstreamModelCatalog{Models: models, Metadata: make(map[string]UpstreamModelMetadata), DiscoverySource: "upstream"}
+	if !liveListAvailable {
+		// Every provider can use configured IDs when its list endpoint is absent.
+		// Callers must distinguish that fallback from an authoritative live list
+		// before replacing the account's model declaration.
+		catalog.DiscoverySource = "configured_fallback"
+	}
 	if account != nil && account.IsGrok() {
 		if grokObservation != nil && grokObservation.Attempt.Status == grokCatalogStatusConfiguredFallback {
 			catalog.DiscoverySource = "configured_fallback"
@@ -281,8 +301,17 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 
 	// Capability enrichment also covers concrete model_mapping targets. Admins may
 	// whitelist models that the live /models list omitted; those still need registry
-	// metadata so Codex catalogs can advertise reasoning and modalities.
-	enrichIDs := dedupeAndSortModelIDs(append(append([]string{}, models...), configuredUpstreamModelsForCapabilitySync(account)...))
+	// metadata unless an authoritative Codex sync is removing those stale IDs.
+	enrichIDs := models
+	if liveListAvailable && account != nil && account.IsOpenAIOAuth() && !account.IsExcelBPSEnabled() {
+		for id := range catalog.Metadata {
+			if !slices.Contains(models, id) {
+				delete(catalog.Metadata, id)
+			}
+		}
+	} else {
+		enrichIDs = dedupeAndSortModelIDs(append(append([]string{}, models...), configuredUpstreamModelsForCapabilitySync(account)...))
+	}
 	// Dedicated image/video generators are not Codex agent catalog entries and often
 	// omit context windows in public registries. Keep them out of completeness checks
 	// so they do not mask successful agent-model capability sync.
@@ -848,6 +877,8 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 	extractModels := extractUpstreamModelIDs
 	if account.IsGrok() {
 		extractModels = extractGrokUpstreamModelIDs
+	} else if account.IsOpenAIOAuth() && !account.IsExcelBPSEnabled() {
+		extractModels = extractCurrentCodexSyncModels
 	}
 	models, err := extractModels(body)
 	if err != nil {
@@ -1518,6 +1549,58 @@ type upstreamModelCapabilityEntry struct {
 
 func extractUpstreamModelIDs(body []byte) ([]string, error) {
 	return extractUpstreamModelIDsWithSelector(body, upstreamModelEntryID)
+}
+
+// Current Codex sync choices are independent of the gateway's routing aliases
+// and of the bundled defaults used by other model discovery endpoints.
+var codexSyncTextModels = []string{
+	"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+}
+
+var codexSyncImageModels = []string{
+	"gpt-image-2", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
+}
+
+func extractCurrentCodexSyncModels(body []byte) ([]string, error) {
+	entries, err := extractUpstreamModelRawEntries(body)
+	if err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(entries))
+	var reportedImages []string
+	for _, raw := range entries {
+		var entry struct {
+			upstreamModelEntry
+			Visibility string `json:"visibility"`
+			Deprecated bool   `json:"deprecated"`
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			continue
+		}
+		id := upstreamModelEntryID(entry.upstreamModelEntry)
+		image := slices.Contains(codexSyncImageModels, id)
+		if image {
+			reportedImages = append(reportedImages, id)
+		}
+		if entry.Deprecated || (entry.Visibility != "" && entry.Visibility != "list") {
+			continue
+		}
+		if image || slices.Contains(codexSyncTextModels, id) {
+			models = append(models, id)
+		}
+	}
+	if len(models) == 0 {
+		return models, nil
+	}
+	// Codex's picker usually lists only Responses drivers. Offer the supported
+	// image routes after a successful discovery, while honoring explicit hiding.
+	for _, id := range codexSyncImageModels {
+		if usesCodexDirectImages(id) && !slices.Contains(reportedImages, id) {
+			models = append(models, id)
+		}
+	}
+	return dedupeAndSortModelIDs(models), nil
 }
 
 func extractGrokUpstreamModelIDs(body []byte) ([]string, error) {

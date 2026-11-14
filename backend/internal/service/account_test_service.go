@@ -396,6 +396,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	recordQualityBatchRoute(c, account, modelID, account.Platform+":"+account.GetAPIProtocol())
 	if expected, ok := ctx.Value(modelTraceContextKey{}).(modelTraceEnvironment); ok {
 		actual, err := modelTraceEnvironmentForAccount(account, modelID)
 		if err != nil || actual != expected {
@@ -418,6 +419,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	// interactions, but intentionally do not send their placeholder credentials
 	// to an upstream provider.
 	if account.IsSyntheticUITest() {
+		recordQualityBatchRoute(c, account, modelID, "synthetic")
 		testModelID := modelID
 		if testModelID == "" {
 			testModelID = claude.DefaultTestModel
@@ -478,6 +480,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 }
 
 func (s *AccountTestService) testPrismBrowserConnection(c *gin.Context, account *Account, modelID, prompt string) error {
+	recordQualityBatchRoute(c, account, modelID, "openai:prism")
 	if s.openaiGatewayService == nil {
 		return s.sendErrorAndEnd(c, "Prism gateway service is unavailable")
 	}
@@ -636,7 +639,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 		}
-		apiURL = strings.TrimSuffix(normalizedBaseURL, "/") + "/v1/messages?beta=true"
+		apiURL = buildAnthropicMessagesURL(normalizedBaseURL)
 	} else {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Unsupported account type: %s", account.Type))
 	}
@@ -660,6 +663,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	payloadBytes, _ := json.Marshal(payload)
 	if account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		payloadBytes = stripAnthropicClaudeCodeIdentityFromBody(payloadBytes)
+	}
+	if account.IsAnthropicMimicClaudeCodeEnabled() {
+		payloadBytes, _ = mimicAnthropicClaudeCodeBody(payloadBytes, account, 0, claude.DefaultUserAgent(), testModelID)
 	}
 
 	// Send test_start event
@@ -690,6 +696,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	if account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		stripAnthropicClaudeCodeIdentityFromHeaders(req.Header)
+	}
+	if account.IsAnthropicMimicClaudeCodeEnabled() {
+		applyAnthropicClaudeCodeMimicHeaders(req.Header, claude.DefaultUserAgent())
 	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
@@ -899,6 +908,7 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 
 // testOpenAIAccountConnection tests an OpenAI account's connection
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
+	recordQualityBatchRoute(c, account, modelID, "openai:account")
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
 	if account.IsExcelOAuth() {
@@ -912,6 +922,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 
 	if account.IsSIWCEnabled() {
+		recordQualityBatchRoute(c, account, modelID, "openai:siwc")
 		if s.openaiGatewayService == nil {
 			return s.sendErrorAndEnd(c, "SIWC gateway is unavailable")
 		}
@@ -933,6 +944,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// Image models use the image test below, which applies the gateway's BPS
 	// image routing; the text BPS test would send them to /responses.
 	if account.IsExcelBPSEnabled() && s.openaiGatewayService != nil && s.openaiGatewayService.excelBPSGloballyEnabled(ctx) && !isOpenAIImageModel(account.GetMappedModel(strings.TrimSpace(modelID))) {
+		recordQualityBatchRoute(c, account, modelID, "openai:bps")
 		return s.testExcelBPSAccountConnection(c, account, modelID, prompt)
 	}
 
@@ -1040,6 +1052,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if options, ok := pelicanTestOptionsFromContext(ctx); ok {
 		payload = createPelicanOpenAIPayload(upstreamTestModelID, isOAuth, options.prompt, options.reasoningEffort)
 	}
+	if probe, _ := ctx.Value(aiOpsRecoveryProbeKey{}).(bool); probe {
+		payload["max_output_tokens"] = 128
+		payload["instructions"] = "Answer the fixed health probe with exactly OK."
+		payload["tools"] = []any{}
+	}
 	applyModelTracePayload(ctx, payload)
 	payloadBytes, _ := json.Marshal(payload)
 	ctx, payloadBytes, overdraftInjected := s.prepareCodexQuotaOverdraftTestRequest(ctx, account, payloadBytes)
@@ -1127,13 +1144,24 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
 			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
+		aiRecoveryProbe, _ := ctx.Value(aiOpsRecoveryProbeKey{}).(bool)
+		if resp.StatusCode == http.StatusTooManyRequests && !aiRecoveryProbe {
 			if !s.handleCodexQuotaOverdraftTest429(ctx, account, resp.Header, body, upstreamTestModelID) {
 				s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 			}
 		}
+		// Only an actual own-credential OAuth response can count toward rule
+		// cleanup. BPS, SIWC, borrowed credentials and acquisition failures do not.
+		if resp.StatusCode == http.StatusUnauthorized && isOAuth && credentialAccount.ID == account.ID && authToken != "" && req.Header.Get("Authorization") == "Bearer "+authToken && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe {
+			if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.directOAuth401 != nil && options.nativeOAuthTransport != nil && *options.nativeOAuthTransport {
+				*options.directOAuth401 = true
+				if options.directOAuthRevoked401 != nil {
+					*options.directOAuthRevoked401 = qualityOAuth401RevokedCode(body)
+				}
+			}
+		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !IsAstraSourceAcquisition(ctx) {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2438,6 +2466,10 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	}
 	applyModelTracePayload(ctx, payload)
 	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err := normalizeMistralChatRequest(account, payloadBytes)
+	if err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 	s.sendEvent(c, TestEvent{Type: "status", Text: "正在通过 /v1/chat/completions 测试连接"})
@@ -2483,7 +2515,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	return s.processOpenAIChatCompletionsStream(accountTestResponseContext(c, resp), resp.Body)
+	return s.processOpenAIChatCompletionsStream(accountTestResponseContext(c, resp), resp.Body, account)
 }
 
 // testOpenAICompactConnection probes native remote compaction v2 (streaming
@@ -3236,7 +3268,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 
 // processOpenAIChatCompletionsStream processes SSE chunks from the
 // OpenAI-compatible Chat Completions API.
-func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, body io.Reader) error {
+func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, body io.Reader, account *Account) error {
 	defer accountTestStream(c)()
 	reader := bufio.NewReader(body)
 	usage := startPelicanTestStream(c, "chat")
@@ -3276,8 +3308,12 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			return nil
 		}
 
+		normalized, normalizeErr := normalizeMistralChatResponse(account, []byte(jsonStr), false)
+		if normalizeErr != nil {
+			return s.sendErrorAndEnd(c, normalizeErr.Error())
+		}
 		var data map[string]any
-		if err := json.Unmarshal(apicompat.UnwrapChatCompletionsResponse([]byte(jsonStr)), &data); err != nil {
+		if err := json.Unmarshal(apicompat.UnwrapChatCompletionsResponse(normalized), &data); err != nil {
 			return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected JSON data")
 		}
 		seenJSON = true
@@ -3428,11 +3464,11 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: modelID})
 
+	// GPT Image models return base64 images by default and reject response_format.
 	payload := map[string]any{
-		"model":           modelID,
-		"prompt":          prompt,
-		"n":               1,
-		"response_format": "b64_json",
+		"model":  modelID,
+		"prompt": prompt,
+		"n":      1,
 	}
 	payloadBytes, _ := json.Marshal(payload)
 

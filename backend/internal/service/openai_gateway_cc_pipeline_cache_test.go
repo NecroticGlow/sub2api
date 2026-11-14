@@ -29,14 +29,15 @@ func TestCCPipelineUsesOnlyReportedCacheUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"choices":[],"usage":` + tc.usage + `}`
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
 			resp := &http.Response{Body: io.NopCloser(strings.NewReader("data: " + body + "\n\ndata: [DONE]\n\n"))}
-			state := (&OpenAIGatewayService{}).scanCCStream(c, resp, "test", "request-id", time.Now(), func(_ *apicompat.ChatCompletionsChunk) {})
+			state := (&OpenAIGatewayService{}).scanCCStream(c, resp, account, "test", "request-id", time.Now(), func(_ *apicompat.ChatCompletionsChunk) {})
 			require.Equal(t, tc.cache, state.Usage.CacheReadInputTokens)
 			require.Equal(t, 1000, state.Usage.InputTokens)
 			require.True(t, state.SawDone)
 
 			resp = &http.Response{Body: io.NopCloser(strings.NewReader(body))}
-			_, usage, err := (&OpenAIGatewayService{}).readCCUpstreamJSONResponse(c, resp, func(_ *gin.Context, _ int, _, _ string) {})
+			_, usage, err := (&OpenAIGatewayService{}).readCCUpstreamJSONResponse(c, resp, account, func(_ *gin.Context, _ int, _, _ string) {})
 			require.NoError(t, err)
 			require.Equal(t, tc.cache, usage.CacheReadInputTokens)
 			require.Equal(t, 1000, usage.InputTokens)

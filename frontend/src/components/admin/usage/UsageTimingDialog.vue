@@ -5,6 +5,18 @@
         <div class="flex flex-wrap justify-between gap-2"><strong>{{ record.model }}</strong><span>{{ formatDateTime(record.created_at) }}</span></div>
         <div class="mt-2 break-all font-mono text-xs text-gray-500">{{ record.request_id }}</div>
       </div>
+      <section v-if="record.stream" data-testid="final-content-timing" class="rounded-xl border border-gray-200 p-4 dark:border-dark-600">
+        <div class="flex items-center gap-2">
+          <h4 class="font-semibold">{{ t('requestTiming.contentTitle') }}</h4>
+          <NewFeatureBadge v-if="noticeUserId != null && !observerMode" :notice-id="NEW_FEATURE_NOTICES.streamFirstEventTiming" :user-id="noticeUserId" />
+        </div>
+        <p class="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('requestTiming.contentOrigin') }} {{ t('requestTiming.contentTraceScope') }}</p>
+        <dl class="mt-3 grid gap-3 sm:grid-cols-2">
+          <div v-for="item in finalContentTimings" :key="item.key" :data-testid="`final-content-${item.key}`" class="flex justify-between gap-4 text-sm">
+            <dt class="text-gray-500">{{ item.label }}</dt><dd class="font-medium tabular-nums">{{ contentMs(item.value) }}</dd>
+          </div>
+        </dl>
+      </section>
       <div class="grid grid-cols-2 gap-3 md:grid-cols-3">
         <div v-for="item in summaries" :key="item.label" class="rounded-xl border p-4" :class="TIMING_SURFACE[item.health]">
           <div class="text-sm text-gray-600 dark:text-gray-400">{{ item.label }}</div>
@@ -31,14 +43,6 @@
           <details class="mt-3 text-xs text-sky-800 dark:text-sky-300"><summary class="cursor-pointer">{{ t('requestTiming.health.thresholdTitle') }}</summary><p class="mt-2 leading-relaxed">{{ t('requestTiming.health.thresholds') }}</p></details>
         </div>
         <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('requestTiming.scope') }}</p>
-        <section v-if="trace.latency" data-testid="attempt-latency" class="rounded-xl border p-4 text-sm">
-          <h4 class="font-semibold">{{ t('latencyObservability.title') }} · {{ trace.latency.status }}</h4>
-          <p>{{ t('latencyObservability.scope') }}</p>
-          <p>{{ t('latencyObservability.switches') }}: {{ trace.latency.account_switches }} / {{ trace.latency.same_account_retries }} · {{ trace.latency.cost_status }}</p>
-          <p v-if="trace.latency.unknown_transitions">{{ t('latencyObservability.unknownTransitions') }}: {{ trace.latency.unknown_transitions }}</p>
-          <p>{{ t('latencyObservability.extra') }}: {{ ms(trace.latency.extra_upload_component_ms) }} / {{ ms(trace.latency.extra_wait_component_ms) }}</p>
-          <p v-for="a in trace.latency.attempts" :key="a.number">#{{ a.number }} · {{ a.transition }} · {{ t('latencyObservability.upload') }} {{ ms(a.body_upload.ms) }} ({{ a.body_upload.status }}) · {{ t('latencyObservability.semantic') }} {{ ms(a.post_upload_first_content_wait.ms) }} ({{ a.post_upload_first_content_wait.status }}) · {{ t('latencyObservability.visible') }} {{ ms(a.post_upload_first_visible_wait.ms) }} ({{ a.post_upload_first_visible_wait.status }})</p>
-        </section>
         <p class="text-sm"><strong>{{ t('usage.latencyTps') }} {{ formatUsageOutputTps(record) ?? '—' }}</strong> · {{ t('requestTiming.tpsNote') }}</p>
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('requestTiming.health.attemptGuide') }}</p>
         <p v-if="trace.truncated" class="text-amber-600">{{ t('requestTiming.truncated') }}</p>
@@ -72,6 +76,8 @@ import { inject, computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWindowSize } from '@vueuse/core'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import type { AdminUsageLog } from '@/types'
 import { formatDateTime } from '@/utils/format'
 import { formatUsageOutputTps } from '@/utils/usageTps'
@@ -80,7 +86,7 @@ import { getUsageTiming, type RequestTiming, type TimingAttempt, type TimingSpan
 import { observerUsageAPI } from '@/api/observerUsage'
 import { observerUsageContext } from './observerUsageContext'
 const observerMode = inject(observerUsageContext, false)
-const props = defineProps<{ record: AdminUsageLog | null }>()
+const props = defineProps<{ record: AdminUsageLog | null; noticeUserId?: number | null }>()
 defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const { width: viewportWidth } = useWindowSize()
@@ -88,7 +94,8 @@ const traces = ref<RequestTiming[]>([]), selected = ref(0), loading = ref(false)
 let controller: AbortController | undefined
 const trace = computed(() => traces.value[selected.value])
 const label = (name: string) => t(`requestTiming.fields.${name}`)
-const ms = (value: number | null | undefined) => value == null ? t('requestTiming.missing') : value < 1 ? '<1ms' : value < 1000 ? `${value.toFixed(0)}ms` : `${(value / 1000).toFixed(2)}s`
+const ms = (value: number | null | undefined) => value == null || !Number.isFinite(value) || value < 0 ? t('requestTiming.missing') : value < 1 ? '<1ms' : value < 1000 ? `${value.toFixed(0)}ms` : `${(value / 1000).toFixed(2)}s`
+const contentMs = (value: number | null | undefined) => value == null || !Number.isFinite(value) || value < 0 ? '—' : ms(value)
 const bytes = (value: number) => value < 0 ? t('requestTiming.missing') : `${(value / 1048576).toFixed(3)} MiB`
 const yes = (value: boolean | null) => value == null ? t('requestTiming.missing') : t(value ? 'requestTiming.yes' : 'requestTiming.no')
 const delta = (events: Record<string, number>, start: string, end: string) => events[start] == null || events[end] == null || events[end] < events[start] ? undefined : events[end] - events[start]
@@ -100,12 +107,16 @@ const row = (name: string, value: string, health: TimingHealth = 'neutral'): Det
 const timed = (name: string, value: number | null | undefined, scale: TimingScale = 'stage') => row(name, ms(value), timingHealth(value, scale))
 const flag = (name: string, value: boolean | null | undefined, goodValue: boolean, negative: TimingHealth = 'warn') => row(name, yes(value ?? null), value == null ? 'neutral' : value === goodValue ? 'good' : negative)
 const statusHealth = (status: number): TimingHealth => status >= 500 ? 'critical' : status >= 400 ? 'warn' : status >= 200 && status < 300 ? 'good' : 'neutral'
-const queueWaitMs = computed(() => props.record?.queue_timing?.status === 'measured' ? props.record.queue_wait_ms ?? null : null)
 const serverFirstMs = computed(() => props.record?.queue_timing?.status === 'measured' ? props.record.queue_timing.server_first_token_ms : null)
 const serverTotalMs = computed(() => props.record?.queue_timing?.status === 'measured' ? props.record.queue_timing.server_duration_ms : null)
+const finalContentTimings = computed(() => [
+  { key: 'event', label: t('requestTiming.eventShort'), value: props.record?.content_timing?.sse_event_first_ms },
+  { key: 'semantic', label: t('requestTiming.semanticShort'), value: props.record?.content_timing?.semantic_first_ms },
+  { key: 'reasoning', label: t('requestTiming.reasoningShort'), value: props.record?.content_timing?.reasoning_first_ms },
+  { key: 'text', label: t('requestTiming.textShort'), value: props.record?.content_timing?.visible_text_first_ms },
+])
 const summaries = computed(() => [
   { label: t('requestTiming.legacyFirst'), value: props.record?.first_token_ms, scale: 'first' as const },
-  { label: t('requestTiming.queueWait'), value: queueWaitMs.value, scale: 'first' as const },
   { label: t('requestTiming.serverFirst'), value: serverFirstMs.value, scale: 'first' as const },
   { label: t('requestTiming.legacyTotal'), value: props.record?.duration_ms, scale: 'total' as const },
   { label: t('requestTiming.serverTotal'), value: serverTotalMs.value, scale: 'total' as const },
@@ -174,7 +185,7 @@ function attemptRows(a: TimingAttempt): DetailRow[] {
     timed('decode_wait', delta(e, 'raw_body_first', 'decoded_body_first'), 'neutral'),
     timed('sse_wait', delta(e, 'decoded_body_first', 'sse_parsed_first'), 'neutral'),
     timed('tool_wait', delta(e, 'sse_visible_first', 'tool_visible_first'), 'neutral'),
-    timed('first_semantic', e.first_semantic, 'neutral'), timed('first_visible', e.first_visible, 'neutral'),
+    ...['first_sse_event_flush', 'first_semantic', 'first_reasoning', 'first_visible_text', 'first_visible'].map(name => timed(name, e[name], 'neutral')),
     timed('response_headers', e.response_headers == null ? undefined : e.response_headers - a.start_ms, 'first'),
     timed('stream_transfer', a.end_ms == null || e.response_headers == null ? undefined : a.end_ms - e.response_headers, 'neutral'),
     row('request_bytes', bytes(a.request_bytes)), row('response_bytes', bytes(a.response_bytes)), row('body_eof', yes(a.body_eof))

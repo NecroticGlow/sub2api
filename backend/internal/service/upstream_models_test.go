@@ -266,7 +266,14 @@ func TestFetchUpstreamSupportedModelsParsesOpenAIOAuthManifest(t *testing.T) {
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"models":[{"slug":"gpt-5.6-sol"},{"slug":"gpt-5.5-codex"}]}`)),
+		Body: io.NopCloser(strings.NewReader(`{"models":[
+			{"slug":"gpt-5.6-sol"},{"slug":"gpt-5.6-luna"},{"slug":"gpt-5.6-terra"},
+			{"slug":"gpt-6-astra"},{"slug":"gpt-6-sol"},{"slug":"gpt-6-luna"},
+			{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6.1-terra","visibility":"list"},
+			{"slug":"gpt-5.5-codex","visibility":"list"},{"slug":"gpt-5.4","visibility":"list"},
+			{"slug":"gpt-4o","visibility":"list"},{"slug":"gpt-image-2.5-flare","visibility":"list"},
+			{"slug":"gpt-image-2","visibility":"list"}
+		]}`)),
 	}}
 	svc := &AccountTestService{
 		httpUpstream: upstream,
@@ -282,8 +289,27 @@ func TestFetchUpstreamSupportedModelsParsesOpenAIOAuthManifest(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"gpt-5.5-codex", "gpt-5.6-sol"}, models)
+	require.Equal(t, []string{
+		"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+		"gpt-6.1-sol", "gpt-6.1-terra", "gpt-image-2", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
+	}, models)
 	require.Equal(t, "Bearer openai-oauth-token", upstream.lastReq.Header.Get("Authorization"))
+}
+
+func TestExtractCurrentCodexSyncModelsHonorsUpstreamAvailability(t *testing.T) {
+	models, err := extractCurrentCodexSyncModels([]byte(`{"models":[
+		{"slug":"gpt-6-astra","visibility":"list"},
+		{"slug":"gpt-6-luna","visibility":"hide"},
+		{"slug":"gpt-6-sol","deprecated":true},
+		{"slug":"gpt-image-2.6-sunburst","visibility":"hide"},
+		{"slug":"gpt-image-2.6-flare","deprecated":true}
+	]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-6-astra", "gpt-image-2"}, models)
+
+	models, err = extractCurrentCodexSyncModels([]byte(`{"models":[{"slug":"gpt-5.5"}]}`))
+	require.NoError(t, err)
+	require.Empty(t, models)
 }
 
 func TestExtractGrokUpstreamModelIDs(t *testing.T) {

@@ -1,6 +1,6 @@
 import { apiClient } from '../client'
 import type { StateProbeVerdict } from '@/utils/intelligenceTest'
-import type { PelicanTestConfig } from '@/types'
+import type { PelicanQuestion, PelicanTestConfig } from '@/types'
 
 export interface IntelligenceRun {
   questionKind?: PelicanTestConfig['question_kind']
@@ -18,6 +18,8 @@ export interface IntelligenceRun {
   reasoningEffort?: string
 }
 export interface IntelligenceRecord {
+  actualPrompt?: string
+  pelicanQuestion?: PelicanQuestion
   questionKind?: PelicanTestConfig['question_kind']
   id: string
   createdAt: string

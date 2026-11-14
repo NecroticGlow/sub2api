@@ -1,3 +1,7 @@
+import autoCredit from './autoCredit'
+import accountPerformance from './accountPerformance'
+import apiKeyModelPolicy from './apiKeyModelPolicy'
+import lottery from './lottery'
 import accountTestTiming from './accountTestTiming'
 import openaiAuth from './openaiAuth'
 import upstreamEntities from './upstreamEntities'
@@ -13,6 +17,8 @@ import priorityScheduling from './priorityScheduling'
 import qualityOps from './qualityOps'
 import controlledExperiments from './controlledExperiments'
 import accountOps from './accountOps'
+import aiOps from './aiOps'
+import aiOpsControl from './aiOpsControl'
 import tokenGuard from './tokenGuard'
 import pelicanTests from './pelicanTests'
 import modelTrace from './modelTrace'
@@ -34,6 +40,10 @@ import latencyObservability from './latencyObservability'
 import autoConfig from './autoConfig'
 
 export default {
+  apiKeyModelPolicy,
+  autoCredit,
+ accountPerformance,
+	lottery,
   accountTestTiming,
   openaiAuth,
   upstreamEntities,
@@ -50,6 +60,8 @@ export default {
   profitOps,
   controlledExperiments,
   accountOps,
+  aiOps,
+  aiOpsControl,
   tokenGuard,
   pelicanTests,
   modelTrace,
