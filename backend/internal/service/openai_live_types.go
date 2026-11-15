@@ -44,6 +44,7 @@ type LiveCallRequest struct {
 
 type LiveCallIdentity struct {
 	GroupConcurrencyLimit  int
+	BeforeGeneration       func(context.Context, *Account) error
 	APIKeyConcurrencyLimit int
 	APIKeyID               int64
 	UserID                 int64

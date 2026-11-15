@@ -3244,8 +3244,8 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 			observedErr = value
 		}
 	}
-	// A local managed proxy outage is not an account health failure.
-	if !success && (isGrokRequestScopedFailure(observedErr) || errors.Is(observedErr, errExcelBPSProxyUnavailable)) {
+	// Request-specific failures and local proxy outages do not reflect account health.
+	if !success && (isGrokRequestScopedFailure(observedErr) || IsUpstreamModerationDenied(observedErr) || errors.Is(observedErr, errExcelBPSProxyUnavailable)) {
 		return false
 	}
 	if s != nil && s.rateLimitService != nil {
@@ -3274,7 +3274,7 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 // ObserveOpenAIAccountHealthFailure records failures that cannot reach the
 // scheduler-result path, for example after semantic response bytes were sent.
 func (s *OpenAIGatewayService) ObserveOpenAIAccountHealthFailure(ctx context.Context, account *Account, observedErr error) bool {
-	if s == nil || s.rateLimitService == nil || account == nil || observedErr == nil || isGrokRequestScopedFailure(observedErr) {
+	if s == nil || s.rateLimitService == nil || account == nil || observedErr == nil || isGrokRequestScopedFailure(observedErr) || IsUpstreamModerationDenied(observedErr) {
 		return false
 	}
 	return s.rateLimitService.ObserveOpenAIAPIKeyHealthFailure(ctx, account, observedErr)
