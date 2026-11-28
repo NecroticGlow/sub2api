@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 )
 
@@ -258,7 +258,15 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	if selected == nil {
 		return nil, denyOpenAITurn("account_unavailable")
 	}
-	if !selected.IsOpenAI() && (s.schedulerSnapshot == nil || s.schedulerSnapshot.localSnapshotReader == nil) {
+	if !accountAllowedByAPIKeyGroup(ctx, selected) {
+		return nil, denyOpenAITurn("group_membership_changed")
+	}
+	gatewayView := selected.gatewayProtocolSource != nil
+	gatewayModel := selected.gatewayProtocolModel
+	if gatewayView {
+		selected = selected.gatewayProtocolSource
+	}
+	if !gatewayView && !selected.IsOpenAI() && (s.schedulerSnapshot == nil || s.schedulerSnapshot.localSnapshotReader == nil) {
 		// This patch changes OpenAI Responses admission only, not other
 		// providers which share the generic forwarding implementation.
 		return selected, nil
@@ -271,13 +279,22 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 		// and persistence fence must never be bypassed by the process admission
 		// cache, including already established WebSocket turns.
 		var err error
-		latest, err = s.schedulerSnapshot.GetAccount(ctx, selected.ID)
+		if gatewayView {
+			scope, _ := ctx.Value(gatewaySelectionKey{}).(gatewaySelection)
+			reader := gatewayAccountReader(s.accountRepo, s.schedulerSnapshot)
+			if reader == nil {
+				return nil, denyOpenAITurn("latest_state_unavailable")
+			}
+			latest, _, err = reader.GatewayRequestAccount(ctx, selected.ID, scope.groupID)
+		} else {
+			latest, err = s.schedulerSnapshot.GetAccount(ctx, selected.ID)
+		}
 		if err != nil || latest == nil || latest.ID != selected.ID || latest.IsShadow() {
 			return nil, denyOpenAITurn("latest_state_unavailable")
 		}
 		authoritativeRead = true
 	} else {
-		if ttl := s.openAITurnAdmissionCacheTTL(); ttl > 0 {
+		if ttl := s.openAITurnAdmissionCacheTTL(); ttl > 0 && !gatewayView {
 			if cached, cachedParent, ok := s.openAITurnAdmissionCache.load(selected.ID, ttl); ok {
 				latest, parent, authoritativeRead = cached, cachedParent, true
 			}
@@ -285,7 +302,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 		if s.accountRepo != nil {
 			reader, ok := s.accountRepo.(OpenAITurnAdmissionReader)
 			if !ok {
-				if s.requireLatestTurnAdmission {
+				if s.requireLatestTurnAdmission || gatewayView {
 					return nil, denyOpenAITurn("latest_state_unavailable")
 				}
 				// Small direct-call fixtures may provide a repository for
@@ -304,11 +321,11 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				if err != nil || latest == nil || latest.ID != selected.ID {
 					return nil, denyOpenAITurn("latest_state_unavailable")
 				}
-				if s.openAITurnAdmissionCacheTTL() > 0 {
+				if s.openAITurnAdmissionCacheTTL() > 0 && !gatewayView {
 					s.openAITurnAdmissionCache.store(latest, parent)
 				}
 			}
-		} else if s.requireLatestTurnAdmission {
+		} else if s.requireLatestTurnAdmission || gatewayView {
 			// Real services are constructed with this flag. Small unit-test services
 			// can exercise the pure supplied-account predicate without a database.
 			return nil, denyOpenAITurn("latest_state_unavailable")
@@ -336,6 +353,31 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 			}
 		}
 	}
+	if gatewayView {
+		// Keep the real turn reader and all common admission guards. Validate
+		// both uncached snapshots against the original neutral identity, then
+		// rebuild a view; never make the stored gateway schedulable.
+		reader := gatewayAccountReader(s.accountRepo, s.schedulerSnapshot)
+		if reader == nil || !authoritativeRead {
+			return nil, denyOpenAITurn("latest_state_unavailable")
+		}
+		group, _ := ctx.Value(ctxkey.Group).(*Group)
+		if group == nil || (enforceGroup && group.ID != groupID) {
+			return nil, denyOpenAITurn("group_membership_changed")
+		}
+		current, liveGroup, err := reader.GatewayRequestAccount(ctx, selected.ID, group.ID)
+		if err != nil {
+			return nil, &OpenAITurnAdmissionError{Reason: "latest_state_unavailable", cause: err}
+		}
+		if _, err := gatewayProtocolAccountFromSnapshot(ctx, selected, current, liveGroup, "openai", gatewayModel); err != nil {
+			return nil, &OpenAITurnAdmissionError{Reason: "account_ineligible", cause: err}
+		}
+		view, err := gatewayProtocolAccountFromSnapshot(ctx, selected, latest, liveGroup, "openai", gatewayModel)
+		if err != nil {
+			return nil, &OpenAITurnAdmissionError{Reason: "account_ineligible", cause: err}
+		}
+		latest = view
+	}
 	if authoritativeRead && !latest.IsSchedulable() {
 		return nil, denyOpenAITurn("account_ineligible")
 	}
@@ -343,11 +385,12 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 		!parent.IsOpenAIOAuth() || !parent.IsCredentialUsableForShadow()) {
 		return nil, denyOpenAITurn("credential_parent_ineligible")
 	}
-	// Simple mode deliberately schedules across the whole platform and does
-	// not bind an account to the API key's group. Keep the final pre-send
-	// admission predicate aligned with the scheduler instead of rejecting an
-	// account that the scheduler just selected.
-	enforceGroup = enforceGroup && (s == nil || s.cfg == nil || s.cfg.RunMode != config.RunModeSimple)
+	// Preserve legacy simple scheduling while constrained keys recheck their
+	// primary membership on the authoritative account at the send boundary.
+	if !accountAllowedByAPIKeyGroup(ctx, latest) {
+		return nil, denyOpenAITurn("group_membership_changed")
+	}
+	enforceGroup = enforceGroup && (s == nil || !simpleModeAccountScope(ctx, s.cfg))
 	if enforceGroup {
 		if (groupID != 0 && !slices.Contains(latest.GroupIDs, groupID)) ||
 			(groupID == 0 && len(latest.GroupIDs) != 0) {
@@ -416,7 +459,11 @@ func (s *OpenAIGatewayService) admitOpenAITurnWithGroup(
 		return nil, &OpenAITurnAdmissionError{Reason: excelOAuthRouteErrorCode, cause: err}
 	}
 	// 会话中途被收窄了分组内的可用模型、或后续 turn 换成了不允许的模型时，要求客户端重连重新选号。
-	if enforceGroup && !latest.IsModelAllowedInGroup(&groupID, outboundModel) {
+	groupModel := outboundModel
+	if latest.gatewayProtocolSource != nil {
+		groupModel = latest.gatewayProtocolModel
+	}
+	if enforceGroup && !latest.IsModelAllowedInGroup(&groupID, groupModel) {
 		return nil, denyOpenAITurn("model_not_allowed_in_group")
 	}
 	if !latest.IsOpenAI() {

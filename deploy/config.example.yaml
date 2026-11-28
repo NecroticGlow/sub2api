@@ -301,6 +301,10 @@ gateway:
   # 默认严格；true 不保证密文兼容，不解除权限/额度/并发和交付安全检查。
   # 所有节点统一配置、排空旧 WS 后重启；详见 docs/encrypted-agent-owner-policy.md。
   disable_encrypted_agent_owner_binding: false
+  # Opt-in v2.20-style forwarding without the newer agent recovery integrity gates.
+  # Takes precedence over owner opt-out, 400/409 history rebuild and lossy restart.
+  # See docs/openai-legacy-compatibility.md; restart all traffic-serving nodes together.
+  openai_legacy_compatibility_mode: false
   # Grok text Responses first-byte timeout (seconds, 0=disabled; default 120)
   # Grok 文本 Responses 首字节超时时间（秒，0=禁用；默认 120）
   grok_response_header_timeout: 120
@@ -331,6 +335,17 @@ gateway:
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432
+  # Default for first-party ChatGPT/Codex HTTP Responses: zstd, gzip, or "off".
+  # 只影响 ChatGPT/Codex 出站 HTTP Responses；修改后重启网关。
+  openai_codex_request_compression: zstd
+  # HTTP request-body compression to explicitly compatible upstreams only.
+  # 按上游地址覆盖；地址须含协议，不含路径。可选 zstd、gzip 或 "off"。
+  upstream_request_compression: []
+  # upstream_request_compression:
+  #   - origin: https://upstream-zstd.example.com
+  #     encoding: zstd
+  #   - origin: https://upstream-gzip.example.com
+  #     encoding: gzip
   # Max bytes to read for non-stream upstream responses (default: 8MB)
   # 非流式上游响应体读取上限（默认 8MB）
   upstream_response_read_max_bytes: 8388608
@@ -1008,8 +1023,8 @@ idempotency:
 # 并发等待配置
 # =============================================================================
 concurrency:
-  # SSE ping interval during concurrency wait (seconds)
-  # 并发等待期间的 SSE ping 间隔（秒）
+  # SSE ping interval during concurrency wait (seconds); 0 disables pings to avoid committing HTTP status early
+  # 并发等待期间的 SSE ping 间隔（秒）；0 禁用 ping，避免提前写入 HTTP 状态码
   ping_interval: 10
 
 # =============================================================================
@@ -1281,6 +1296,11 @@ pricing:
   # Gemini 显式缓存存储单价（每 token 每小时，USD）优先取这里的 cache_storage_cost_per_token_per_hour 字段，
   # 未配置时使用内置官方价（先按已发布型号，再按 Pro / Flash 系列兜底）；两者都没有的模型拒绝创建缓存。
   # 目录中不存在的模型条目还须同时提供 input_cost_per_token / output_cost_per_token。
+  # Explicit nonnegative DeepSeek input/output/cache-read token prices here,
+  # including zero, are final rates and do not receive the official peak multiplier.
+  # Omitted or null fields still use the official defaults and peak/off-peak rules.
+  # DeepSeek 的输入/输出/缓存读单价若在此显式设为非负值（含 0），按该价计费，
+  # 不叠加官方高峰倍率；省略或 null 的字段仍按官方默认价与峰谷规则计费。
   # override_file: "./data/model_pricing_overrides.json"
   # Update interval in hours
   # 更新间隔（小时）

@@ -1,7 +1,6 @@
 name: Quality rule152 account saves
 on:
-  push:
-    branches: [fix/quality-operations-live-regressions]
+  workflow_dispatch:
   pull_request:
     paths:
       - 'backend/internal/repository/account_repo.go'
@@ -37,14 +36,34 @@ jobs:
         run: |
           set -euo pipefail
           baseline=9227fee3866d7ad7628817771cdd208b406a166d
-          sources=(backend/internal/repository/account_repo.go backend/internal/service/admin_account.go)
-          for source in "${sources[@]}"; do cp "$source" "$RUNNER_TEMP/$(basename "$source")"; done
-          trap 'for source in "${sources[@]}"; do cp "$RUNNER_TEMP/$(basename "$source")" "$source"; done' EXIT
+          red_dir="$RUNNER_TEMP/quality152-red"
           git fetch --no-tags --depth=1 origin "$baseline"
-          git rev-parse "$baseline" | tee evidence/red-source-head.txt
-          for source in "${sources[@]}"; do git show "$baseline:$source" > "$source"; done
+          git worktree add --detach "$red_dir" "$baseline"
+          git -C "$red_dir" rev-parse HEAD | tee evidence/red-source-head.txt
+          for oracle in backend/internal/repository/quality_rule152{,_http}_integration_test.go; do
+            cp "$oracle" "$red_dir/$oracle"
+          done
+          (cd "$red_dir" && sha256sum -c "$GITHUB_WORKSPACE/evidence/test-input.sha256")
+          # The gate delegates to the pinned repository's positional billing API.
+          # Adapt only its signature and delegate call after verifying the identical oracle.
+          python3 - "$red_dir/backend/internal/repository/quality_rule152_integration_test.go" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          for current, historical in [
+              ("a *service.Account, settings service.AccountBillingSettingsUpdate) error {",
+               "a *service.Account, probe, rate *bool, multiplier *float64) error {"),
+              ("r.AdminAccountRepository.UpdateWithAccountBillingSettings(ctx, a, settings)",
+               "r.AdminAccountRepository.UpdateWithAccountBillingSettings(ctx, a, probe, rate, multiplier)"),
+          ]:
+              if source.count(current) != 1:
+                  raise SystemExit("unexpected billing gate signature or delegate")
+              source = source.replace(current, historical)
+          path.write_text(source)
+          PYTHON
           set +e
-          (cd backend && go test -tags=integration ./internal/repository -run '^TestQuality152' -count=1 -v) > evidence/red.log 2>&1
+          (cd "$red_dir/backend" && go test -tags=integration ./internal/repository -run '^TestQuality152' -count=1 -v) > evidence/red.log 2>&1
           result=$?
           set -e
           cat evidence/red.log

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -401,6 +402,22 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			account.ProxyID != nil && account.Proxy != nil,
 		)
 		var dialErr *openAIWSDialError
+		// Acquire failed before either prewarm or response.create. Reuse the
+		// ordinary HTTP account policy and handler budgets only for a fresh,
+		// portable accelerated POST with explicit account rejection evidence.
+		if accelerateHTTPSSE && reqStream && ctx.Err() == nil && c != nil && c.Writer != nil &&
+			!c.Writer.Written() && !IsResponseCommitted(c) && turnState == "" &&
+			ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
+			OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && codexWSAnchorFromContext(ctx) == nil &&
+			openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) &&
+			errors.As(err, &dialErr) && dialErr != nil &&
+			(isOpenAIExplicitAccountCredential401(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody) ||
+				isOpenAIExplicitQuota429(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody)) {
+			rejection := s.handleFailoverErrorResponsePassthrough(ctx,
+				&http.Response{StatusCode: dialErr.StatusCode, Header: dialErr.ResponseHeaders},
+				c, account, payloadAsJSONBytes(payload), dialErr.ResponseBody)
+			return nil, &openAIWSHandshakeAccountFailover{cause: rejection, meter: regionalMeterAttemptFrom(ctx)}
+		}
 		if errors.As(err, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
 			s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), mappedModel)
 		}
@@ -523,6 +540,15 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 	if !isControlledExperiment(ctx) {
 		if err := s.performOpenAIWSGeneratePrewarm(ctx, lease, decision, payload, previousResponseID, reqBody, account, stateStore, groupID); err != nil {
+			var modelErr *openAIWSModelRejectionError
+			if errors.As(err, &modelErr) {
+				// Prewarm was rejected; the generation payload has not been sent.
+				if wsHeaders.Get(openAIWSTurnStateHeader) == "" && openAIWSModelFailureCanReplay(ctx, payloadAsJSONBytes(payload)) {
+					return nil, s.newOpenAIWSModelFailoverError(account, modelErr.payload)
+				}
+				c.Data(openAIWSModelFailureStatus(account, modelErr.payload), "application/json", modelErr.payload)
+				return nil, err
+			}
 			cleanExit = errors.Is(err, errOpenAIWSSSEPayloadTooLarge)
 			return nil, err
 		}
@@ -952,6 +978,33 @@ readLoop:
 			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
 		}
 
+		// The generation frame was already sent. Quota is a terminal business
+		// error, never proof that execution did not begin. Emit one allowlisted
+		// Responses failure rather than forwarding a bare error and appending a
+		// generic terminal from the outer handler.
+		if accelerateHTTPSSE && reqStream && (eventType == "error" || eventType == "response.failed") &&
+			isOpenAIExplicitStreamQuota(message) {
+			lease.MarkBroken()
+			errCode, errType, errMessage := parseOpenAIWSErrorEventFields(message)
+			s.persistOpenAIWSRateLimitSignal(openAI429LeaseObservation(ctx, lease), account, lease.HandshakeHeaders(), message, errCode, errType, errMessage, mappedModel)
+			if !clientDisconnected && ctx.Err() == nil {
+				id := responseID
+				if id == "" {
+					id = "resp_" + uuid.NewString()
+				}
+				source, _ := json.Marshal(gin.H{"sequence_number": nextSequenceNumber, "error": gin.H{
+					"type": "rate_limit_error", "code": "usage_limit_reached", "message": "The usage limit has been reached",
+				}})
+				failed := buildOpenAIWSHTTPBridgeFailedEvent(id, originalModel, time.Now().Unix(), source, "")
+				flushBufferedStreamEvents("quota_failure")
+				MarkResponseCommitted(c)
+				emitStreamMessage(failed, true)
+				markOpenAIWSClientVisibleFailure(c, "response.failed", failed, &OpsUpstreamWSFailure{Phase: "upstream_event"})
+			}
+			upstreamTerminalEvent = "response.failed"
+			return partialResultWithUsage(), errors.New("upstream response failed: usage_limit_reached")
+		}
+
 		if eventType == "error" {
 			if flushEarlyEvents && len(bufferedStreamEvents) > 0 {
 				// Before metadata buffering this response was already committed.
@@ -960,7 +1013,13 @@ readLoop:
 				flushBufferedStreamEvents("error_event")
 			}
 			eventCtx := openAIWSForwardStreamPhaseContext(openAI429LeaseObservation(ctx, lease), wsOutputStarted, message)
-			s.handleOpenAIWSErrorEventTransientFailure(eventCtx, account, mappedModel, lease.HandshakeHeaders(), message)
+			modelUnavailable := s.handleOpenAIWSErrorEventTransientFailure(eventCtx, account, mappedModel, lease.HandshakeHeaders(), message)
+			// Legacy SSE can buffer response.created/tool events before client output.
+			// Their presence must not grant a new model-error replay opportunity.
+			if modelUnavailable && !wroteDownstream && len(bufferedStreamEvents) == 0 && wsHeaders.Get(openAIWSTurnStateHeader) == "" && openAIWSModelFailureCanReplay(ctx, payloadAsJSONBytes(payload)) {
+				lease.MarkBroken()
+				return nil, s.newOpenAIWSModelFailoverError(account, message)
+			}
 			errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(message)
 			s.persistOpenAIWSRateLimitSignal(eventCtx, account, lease.HandshakeHeaders(), message, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
 			errMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(errMsgRaw))
@@ -1025,17 +1084,26 @@ readLoop:
 			}
 			statusCode := openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 			setOpsUpstreamError(c, statusCode, errMsg, "")
+			contextRejected := IsUpstreamContextRejection(statusCode, message)
+			if contextRejected {
+				statusCode = http.StatusBadRequest
+			}
 			if reqStream && !clientDisconnected {
 				flushBufferedStreamEvents("error_event")
 				emitStreamMessage(message, true)
+				if contextRejected {
+					markOpenAIWSClientVisibleFailure(c, eventType, message)
+				}
 			}
 			if !reqStream {
-				c.JSON(statusCode, gin.H{
-					"error": gin.H{
-						"type":    "upstream_error",
-						"message": errMsg,
-					},
-				})
+				fields := gin.H{"type": "upstream_error", "message": errMsg}
+				if contextRejected {
+					fields["type"], fields["code"] = "invalid_request_error", "context_length_exceeded"
+				}
+				c.JSON(statusCode, gin.H{"error": fields})
+			}
+			if openAIWSModelFailureStatus(account, message) != 0 {
+				return nil, ErrOpenAIWSModelUnavailable
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
 		}
@@ -1088,6 +1156,18 @@ readLoop:
 				markOpenAIWSClientVisibleFailure(c, eventType, message)
 			}
 			upstreamTerminalEvent = s.handleOpenAIWSTerminalTransientFailure(openAIWSForwardStreamPhaseContext(openAI429LeaseObservation(ctx, lease), wsOutputStarted, message), account, mappedModel, lease.HandshakeHeaders(), message)
+			if openAIWSModelFailureStatus(account, message) != 0 {
+				lease.MarkBroken()
+				flushStreamWriter(true)
+				if !reqStream {
+					c.Data(openAIWSModelFailureStatus(account, message), "application/json", message)
+				}
+				result := resultWithUsage()
+				result.ObservedUsageOnError = true
+				result.ImageCount = imageCounter.Count()
+				result.ImageOutputSizes = imageCounter.Sizes()
+				return result, ErrOpenAIWSModelUnavailable
+			}
 			// A terminal event must be the final JSON document in its WS message.
 			// Ignore any tail for the completed client turn, but never reuse the
 			// ambiguous upstream connection for another request.

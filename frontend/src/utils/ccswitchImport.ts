@@ -1,3 +1,4 @@
+import { buildCodexModelCatalogUrl } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
 import { encodeUtf8Base64 } from '@/utils/codexQuickConfig'
 
@@ -24,11 +25,8 @@ export interface CcSwitchImportDeeplinkInput {
 
 /**
  * Balance query CC Switch runs against the imported provider. CC Switch fills
- * `{{baseUrl}}` with the provider's base URL as stored — Codex and Grok imports
- * carry a trailing `/v1` (see `withV1Endpoint`), Claude ones do not, and users
- * may edit it either way afterwards — then evaluates the script, so the URL
- * strips an existing `/v1` instead of blindly appending one (`/v1/v1/usage`
- * is a 404 and CC Switch shows "query failed").
+ * `{{baseUrl}}` with the provider's stored base URL. Strip any trailing
+ * `/v1` before building the usage endpoint.
  */
 export const CC_SWITCH_USAGE_SCRIPT = `({
     request: {
@@ -104,15 +102,17 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     // Embed TOML rather than a query parameter: service_tier is a root setting.
     // CC Switch v4.0.25 still drops this field from imported TOML; its
     // deeplink/codex_link.rs whitelist uses ROW_TOP_FIELDS + CODEX_EXCLUSIVE_TOP.
+    const model = input.model?.trim()
     const toml = `model_provider = "sub2api"
 model = ${JSON.stringify(model || defaultCcSwitchModelForPlatform(input.platform) || OPENAI_CC_SWITCH_CODEX_MODEL)}
+review_model = ${JSON.stringify(model || defaultCcSwitchModelForPlatform(input.platform) || OPENAI_CC_SWITCH_CODEX_MODEL)}
 model_reasoning_effort = "high"
-disable_response_storage = true
 service_tier = "fast"
 
 [model_providers.sub2api]
 name = ${JSON.stringify(input.providerName)}
 base_url = ${JSON.stringify(endpoint)}
+model_catalog_url = ${JSON.stringify(buildCodexModelCatalogUrl(endpoint))}
 wire_api = "responses"
 requires_openai_auth = true
 `

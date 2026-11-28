@@ -11,6 +11,7 @@ import { listQualityPlans } from '@/api/admin/accountQuality'
 import { getAll, list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 import type { Group } from '@/types'
+import { oauthAPIKeyDispositionPayload } from '@/utils/oauthAPIKeyDisposition'
 import { defaultModelBillingConfig } from '@/utils/modelBilling'
 import { defaultExcelBPSDefaults } from '@/utils/excelBPSDefaults'
 import { defaultOAuthModelMappings } from '@/utils/oauthModelMappings'
@@ -31,7 +32,7 @@ vi.mock('@/api/admin/groups', () => ({ getAll: vi.fn(), list: vi.fn() }))
 vi.mock('@/api/admin/accounts', () => ({ list: vi.fn() }))
 const fallbackPicker = '[data-testid="apikey-fallback-account-picker"]'
 const fallbackAccountInput = (id: number) => `${fallbackPicker} [data-account-id="${id}"] input`
-const config: AutoConfig = { openai_apikey_fallback: defaultOpenAIAPIKeyFallbackConfig(), degradation_action: defaultOAuthDegradationConfig(), openai_ws_mode: 'ctx_pool', openai_ws_sse_acceleration: false, openai_totp_rotate_on_429: false, openai_disable_scheduling_on_429: false, openai_disable_scheduling_on_429_7d_threshold_percent: 98, openai_two_fa_admission: defaultOpenAITwoFAAdmissionConfig(), model_billing: defaultModelBillingConfig(), model_mappings: defaultOAuthModelMappings('openai'), excel_bps: defaultExcelBPSDefaults(), enabled: false, platform: 'openai', priority: 50, load_factor: 1, concurrency: 3, cost_multiplier: 0.07, group_ids: [], upgrade_enabled: false, upgrade_group_ids: [], successes_per_step: 20, upgrade_step: 1, max_concurrency: 100, cooldown_seconds: 60, revision: '' }
+const config: AutoConfig = { apikey_disposition: oauthAPIKeyDispositionPayload(), openai_apikey_fallback: defaultOpenAIAPIKeyFallbackConfig(), degradation_action: defaultOAuthDegradationConfig(), openai_ws_mode: 'ctx_pool', openai_ws_sse_acceleration: false, openai_totp_rotate_on_429: false, openai_disable_scheduling_on_429: false, openai_disable_scheduling_on_429_7d_threshold_percent: 98, openai_two_fa_admission: defaultOpenAITwoFAAdmissionConfig(), model_billing: defaultModelBillingConfig(), model_mappings: defaultOAuthModelMappings('openai'), excel_bps: defaultExcelBPSDefaults(), enabled: false, platform: 'openai', priority: 50, load_factor: 1, concurrency: 3, cost_multiplier: 0.07, group_ids: [], upgrade_enabled: false, upgrade_group_ids: [], successes_per_step: 20, upgrade_step: 1, max_concurrency: 100, cooldown_seconds: 60, revision: '' }
 beforeEach(() => {
  localStorage.clear(); setActivePinia(createPinia())
  vi.resetAllMocks(); vi.mocked(listAccounts).mockResolvedValue({ items: [], page: 1, page_size: 100, pages: 0, total: 0 }); vi.mocked(listQualityPlans).mockResolvedValue([]); state.auth = reactive({ user: { id: 1, role: 'admin' } })
@@ -439,8 +440,30 @@ describe('AutoConfigView', () => {
   expect(w.get<HTMLInputElement>('[data-testid="initial-ws-sse-acceleration-enabled"]').element.checked).toBe(false)
   w.unmount()
  })
- it('shares the initial WS notice between both controls, preserves old dismissals and remembers its dismissal per admin', async () => {
-  const id = NEW_FEATURE_NOTICES.oauthInitialWSSettings, oldId = NEW_FEATURE_NOTICES.oauthInitialDisableScheduling429
+ it('keeps JSON and 2FA scheduling choices per platform and across reloads', async () => {
+  const w = mount(AutoConfigView); await flushPromises()
+  const json = '[data-testid="json-import-scheduling"]', twoFA = '[data-testid="two-fa-login-scheduling"]'
+  expect(w.get<HTMLInputElement>(json).element.checked).toBe(true)
+  expect(w.get<HTMLInputElement>(twoFA).element.checked).toBe(true)
+  await w.get(twoFA).setValue(false)
+  await w.get('[data-testid="platform"]').setValue('anthropic')
+  expect(w.find(twoFA).exists()).toBe(false)
+  await w.get(json).setValue(false)
+  await w.get('[data-testid="platform"]').setValue('openai')
+  expect(w.get<HTMLInputElement>(json).element.checked).toBe(true)
+  expect(w.get<HTMLInputElement>(twoFA).element.checked).toBe(false)
+  await w.get('form').trigger('submit'); await flushPromises()
+  const saved = vi.mocked(saveAutoConfig).mock.lastCall![0]
+  expect(saved.json_import_auto_schedule).toEqual({ anthropic: false })
+  expect(saved.two_fa_login_auto_schedule).toEqual({ openai: false })
+  w.unmount()
+  vi.mocked(getAutoConfig).mockResolvedValueOnce(saved)
+  const reloaded = mount(AutoConfigView); await flushPromises()
+  expect(reloaded.get<HTMLInputElement>(twoFA).element.checked).toBe(false)
+  reloaded.unmount()
+ })
+ it.each([NEW_FEATURE_NOTICES.oauthInitialWSSettings, NEW_FEATURE_NOTICES.oauthImportScheduling])('shares and remembers the %s notice across its controls per admin', async (id) => {
+  const oldId = NEW_FEATURE_NOTICES.oauthInitialDisableScheduling429
   useNewFeatureNoticeStore().dismiss(1, oldId)
   const w = mount(AutoConfigView); await flushPromises()
   const wsNotices = (view: typeof w) => view.findAllComponents(NewFeatureBadge).filter(badge => badge.props('noticeId') === id)

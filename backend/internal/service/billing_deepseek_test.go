@@ -75,7 +75,7 @@ func TestDeepSeekPeakMultiplierUsesBeijingWindows(t *testing.T) {
 		{"sunday-afternoon", time.Date(2026, 8, 23, 6, 0, 0, 0, utc), 1}, // 14:00 Beijing Sunday
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, DeepSeekPeakMultiplier(tc.at))
+			require.Equal(t, tc.want, deepseekPeakMultiplierAt(tc.at))
 		})
 	}
 }
@@ -92,10 +92,8 @@ func TestDeepSeekOfficialPricingPreservesPeakMultiplier(t *testing.T) {
 	utc := time.FixedZone("UTC", 0)
 	offPeak := time.Date(2026, 8, 17, 5, 59, 0, 0, utc) // 13:59 Beijing
 	peak := time.Date(2026, 8, 17, 6, 0, 0, 0, utc)     // 14:00 Beijing
-	require.Equal(t, 1.0, applyDeepSeekPeakMultiplier("deepseek-v4-flash", 1, offPeak))
-	require.Equal(t, 2.0, applyDeepSeekPeakMultiplier("deepseek-v4-flash", 1, peak))
-	require.InEpsilon(t, 1.54e-6, pricing.InputPricePerToken*DeepSeekPeakMultiplier(offPeak), 1e-12)
-	require.InEpsilon(t, 3.08e-6, pricing.InputPricePerToken*DeepSeekPeakMultiplier(peak), 1e-12)
+	require.InEpsilon(t, 1.54e-6, pricing.InputPricePerToken*deepseekPeakMultiplierAt(offPeak), 1e-12)
+	require.InEpsilon(t, 3.08e-6, pricing.InputPricePerToken*deepseekPeakMultiplierAt(peak), 1e-12)
 }
 
 // Only models with an existing upstream/local price are required to have a

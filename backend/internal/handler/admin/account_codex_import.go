@@ -361,8 +361,12 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			continue
 		}
 
+		source := service.OAuthImportJSON
+		if req.InitializeOpenAITwoFA && !item.IsAgentIdentity {
+			source = service.OAuthImportTwoFA
+		}
 		account, createErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
-			InitialOpenAITwoFA:     req.InitializeOpenAITwoFA && !item.IsAgentIdentity,
+			OAuthImportSource:      source,
 			Name:                   accountName,
 			Notes:                  req.Notes,
 			Platform:               service.PlatformOpenAI,
@@ -371,7 +375,6 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			Extra:                  extra,
 			ProxyID:                req.ProxyID,
 			Concurrency:            concurrency,
-			RateLimit429RetryCount: req.RateLimit429RetryCount,
 			Priority:               priority,
 			RateMultiplier:         req.RateMultiplier,
 			LoadFactor:             req.LoadFactor,
@@ -380,6 +383,8 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			AutoPauseOnExpired:     autoPauseOnExpired,
 			SkipDefaultGroupBind:   skipDefaultGroupBind,
 			SkipMixedChannelCheck:  skipMixedChannelCheck,
+			InitialOpenAITwoFA:     req.InitializeOpenAITwoFA && !item.IsAgentIdentity,
+			RateLimit429RetryCount: req.RateLimit429RetryCount,
 		})
 		if createErr != nil {
 			result.Failed++

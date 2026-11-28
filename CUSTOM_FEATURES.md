@@ -1,7 +1,7 @@
 # 自定义功能清单与升级保护
 
-最后核对：2026-11-15。当前上游基线：`ranxi2001/sub2api` 正式 tag `v2.21.3`
-（`aa8e596e6d6f3e4648d6beba73b39b240dd5357a`）。
+最后核对：2026-11-28。当前源码上游基线：`ranxi2001/sub2api` 正式 tag `v2.25.6`
+（`82988694ae4cece6493562cd06bc323c8b290b14`）。源码基线不代表已部署版本。
 维护仓库：`NecroticGlow/sub2api`，发布分支：`main`。
 
 这是后续 AI 和维护者同步源码前必须阅读的清单。代码和测试是实际行为的
@@ -13,7 +13,8 @@
 | 功能 | 必须保留的行为 | 实现与回归入口 |
 | --- | --- | --- |
 | DeepSeek 定价 | 官方美元价 ×7 的数值口径；旧 V4 Flash 与 V4.1 Flash 不混价，Pro 同样 ×7；不是再次叠加汇率。现有渠道覆盖和计费策略不得被上游价格表静默替换。 | `backend/internal/service/billing_service.go`、`billing_deepseek_test.go` |
-| DeepSeek 峰谷价 | 北京时间工作日 09:00–12:00、14:00–18:00 高峰 2 倍；其余时段低峰；星期六、星期日全天低峰。 | `backend/internal/service/deepseek_pricing.go`、`deepseek_pricing_test.go` |
+| 广场价格单位 | 接入上游显示币种配置，未显式配置时保持 ¥1 对应 1 余额单位，客户价默认人民币；官方参考价仍默认为美元，不能对已 ×7 的站点基础单价再次换汇。WANWU 首页、目录及卡片保留。 | `model_plaza_currency.go`、`plazaCurrency.ts`、ModelPlazaContent / PlazaModelPricingTable |
+| DeepSeek 峰谷价 | 沿用上游单一定价链：北京时间工作日 09:00–12:00、14:00–18:00 默认模型价卡高峰 2 倍；其余时段及周末低峰。不得在 RecordUsage 中再次乘 DeepSeek 峰价倍率；渠道/分组自定义价按上游优先级，不重复叠加默认价卡峰价。保留官方美元价 ×7 的基础数值。 | `billing_service.go` 的 `calculateTokenCost` / `deepseekPeakMultiplierAt`、`deepseek_pricing_test.go`、两类 RecordUsage 回归 |
 | 真实缓存计费 | 使用上游实际返回的缓存用量，不伪造命中；Responses、Chat、Messages 转换不能丢失 usage。 | Gateway usage 转换与结算测试 |
 | DeepSeek Clinepass 用量 | 仅匹配 DeepSeek API-key 账号、HTTPS `api.cline.bot` 主机；用 Bearer Key 查询 `/api/v1/users/me/plan/usage-limits`，显示 5h/周/月窗口，不把其他站点的 Key 发到 Cline。 | `backend/internal/service/clinepass_usage.go`、`clinepass_usage_test.go`、CN usage service |
 | Clinepass 账号开关 | `credentials.clinepass_usage_enabled` 可逐账号关闭；匹配账号未设置时保持自动查询兼容。新增账号也有创建/编辑入口。关闭后不能误查询 DeepSeek 官方余额接口。 | Create/Edit account modal、Clinepass usage tests |
@@ -54,10 +55,32 @@ Vision Exp 当前按 V4.1 Flash 档，别名/第三方 slug 映射以测试为�
 
 - **DeepSeek 缓存估算已删除**。历史 LRU、多指纹、最长公共前缀，以及
   85%/65%/50% 波动概率方案均已退役，不应在升级或恢复旧文件时带回来。
+- **旧 DeepSeek 扣费倍率层的峰价叠加已删除（2026-11-28）**。
+  `gateway_usage_billing.go` / `openai_gateway_usage.go` 不得恢复
+  `applyDeepSeekPeakMultiplier`；默认模型价卡的峰谷调整只由上游计费链执行一次。
 - 旧独立降智页面不能反向覆盖 ranxi 的完整质量测试实现；历史提交仅供追溯。
 - MiMo V2.5/Pro、Qwen3.8-Max、Qwen3.7-Max/Plus 暂不使用，**不新增自定义
   兜底价格**。上游有价格时沿用现有上游定价链路；无价格时保留正常缺价处理，
   不硬编码猜测值、不按零计费。保留模型支持不代表承诺所有模型都内置价格。
+
+## v2.25.6 同步与峰价修复（2026-11-28）
+
+- 完整合并上游 tag，保留本清单中的定制；Ent 按合并后的 schema 在服务器
+  重新生成，Wire 同步生成。没有用上游整树覆盖此分支。
+- 删除两种 RecordUsage 入口的旧 DeepSeek 峰价倍率层；统一采用上游默认
+  价卡的峰谷调整及显式覆盖优先级。新增 18 个结算回归场景，检查默认价卡、
+  实际余额扣费及用户倍率，覆盖 V4 Flash、V4.1 Flash、Pro、工作日峰谷和周末。
+- 接入上游广场币种配置时保留本站默认 CNY / 1 余额单位；DeepSeek 官方
+  参考价从本站 ×7 默认单价还原为美元参考，客户渠道价和分组折扣不受影响。
+- 本次用户只允许一轮测试，限制仅适用于此次工作。18 个峰价场景、Ent/
+  迁移/协议兼容，以及接口、管理接口和鉴权中间件的选定用例通过。
+  前端本轮 895/946 通过；51 个失败涉及格式化常量、切题状态和旧测试约定，
+  已修正但未复测。后端服务本轮 1 项官方参考价失败已修正；仓储测试因旧
+  夹具参数签名无法编译，已同步参数和查询列，但未复测。不能宣称本轮全绿。
+- 前端全量类型检查触及 3 GiB 验证容器的 Node 堆上限，未完成；未扩大
+  内存上限。前后端重型任务共享主机锁，Go 最多 4 GiB，且持续保留线上余量。
+- 历史扣费仅做只读核查，未退款或改写流水。源码同步和构建不代表已经部署；
+  线上版本、构建和发布结果以本次交付记录为准，后续发布仍需隔离迁移验证。
 
 ## v2.9.8 同步注意
 

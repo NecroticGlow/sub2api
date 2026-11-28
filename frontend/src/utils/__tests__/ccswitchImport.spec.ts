@@ -103,9 +103,13 @@ describe('ccswitchImport utils', () => {
     }
     expect(params.get('configFormat')).toBe('json')
     expect(embedded.auth.OPENAI_API_KEY).toBe(baseInput.apiKey)
+    expect(embedded.config).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
+    expect(embedded.config).toContain(`review_model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
+    expect(embedded.config).not.toMatch(/^(disable_response_storage|network_access|windows_wsl_setup_acknowledged) =/m)
     expect(embedded.config.split('\n[')[0]).toContain('service_tier = "fast"')
     expect(embedded.config.match(/^service_tier = /gm)).toHaveLength(1)
     expect(embedded.config).toContain(`base_url = "${CC_SWITCH_PROVIDER_API_BASE_URL}"`)
+    expect(embedded.config).toContain('model_catalog_url = "https://wanwuplus.com/v1/models"')
     expect(atob(params.get('usageScript') || '')).toBe(baseInput.usageScript)
   })
 

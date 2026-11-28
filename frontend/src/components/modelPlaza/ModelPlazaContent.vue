@@ -309,6 +309,7 @@
               v-for="group in filteredGroups"
               :key="group.id"
               :group="group"
+              :price-display="priceDisplay"
             />
           </div>
           <section
@@ -349,6 +350,7 @@
                 v-for="route in selectedModel.routes"
                 :key="route.group.id"
                 :group="{ ...route.group, models: [route.model] }"
+                :price-display="priceDisplay"
               />
             </div>
           </section>
@@ -399,6 +401,7 @@ import {
 import { catalogCopy } from './catalogCopy'
 import type { ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
+import { formatPlazaPrice, hasPlazaCurrencyRates, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
 
 const props = defineProps<{
   response: ModelPlazaResponse | null
@@ -412,6 +415,12 @@ const c = computed(
   () => catalogCopy[locale.value.startsWith('zh') ? 'zh' : 'en']
 )
 const authStore = useAuthStore()
+const priceDisplay = computed<PlazaPriceDisplay | undefined>(() => {
+  const usdToCny = props.response?.usd_to_cny_rate
+  const settings = props.response?.currency
+  if (!hasPlazaCurrencyRates(usdToCny, settings)) return undefined
+  return { usdToCny: usdToCny!, settings: settings! }
+})
 const selectedGroup = ref('all')
 const selectedPlatform = ref('all')
 const selectedRate = ref('all')
@@ -527,6 +536,7 @@ function resetFilters() {
   searchQuery.value = ''
 }
 function displayPrice(value: number | null) {
+  if (value !== null && priceDisplay.value) return formatPlazaPrice(value, 1, 'credit', priceDisplay.value)
   return value === null
     ? '—'
     : `¥${value.toLocaleString('en-US', { maximumFractionDigits: 6 })}`

@@ -43,6 +43,7 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"total_cost":                   usage.TotalCost,
 		"actual_cost":                  usage.ActualCost,
 		"rate_multiplier":              usage.RateMultiplier,
+		"customer_cost_details":        usage.CustomerCostDetails,
 		"long_context_billing_applied": usage.LongContextBillingApplied,
 		"billing_type":                 usage.BillingType,
 		"request_type":                 usage.RequestType,
@@ -84,7 +85,7 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 }
 
 func adminUsageLogResponses(c *gin.Context, records []service.UsageLog) any {
-	if adminaccess.FromContext(c.Request.Context()) != nil {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
 		out := make([]gin.H, 0, len(records))
 		for i := range records {
 			out = append(out, scopedAdminUsageLogResponse(&records[i]))

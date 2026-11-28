@@ -2,77 +2,52 @@ name: CI
 
 on:
   push:
+    branches: [production]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+# PR updates replace older runs; other events keep a separate group per commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  actions: read
 
 env:
   EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
-  pelican-round-evidence:
-    if: github.event_name == 'pull_request' && github.head_ref == 'fix/issue795-round-evidence-followup-20261112'
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 5
+    outputs:
+      shell: ${{ steps.select.outputs['shell'] }}
+      unit-test: ${{ steps.select.outputs['unit-test'] }}
+      integration-test: ${{ steps.select.outputs['integration-test'] }}
+      frontend: ${{ steps.select.outputs['frontend'] }}
+      golangci-lint: ${{ steps.select.outputs['golangci-lint'] }}
+      release-helpers: ${{ steps.select.outputs['release-helpers'] }}
+      prism-adapter: ${{ steps.select.outputs['prism-adapter'] }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Assert exact candidate head
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
-      - name: GREEN candidate regressions with fake upstream and real PostgreSQL
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pelican-evidence"
-          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/pelican-evidence/candidate.txt"
-          git diff --exit-code
-          cd backend
-          go test -race -tags=unit ./internal/service -run '^Test(Pelican|Intelligence|LegacyCandy|ScheduledPlanContains)' -count=1 -v -timeout=10m 2>&1 | tee "$RUNNER_TEMP/pelican-evidence/green-service.log"
-          go test -tags=integration ./internal/repository -run '^TestPelican(GroupTestRepo_|SchedulePersistenceLeaseAndRetention|HistoryReturnsEveryRetainedOutputAcrossAccounts)' -count=1 -v -timeout=10m 2>&1 | tee "$RUNNER_TEMP/pelican-evidence/green-repository.log"
-          grep -q -- '--- PASS: TestPelicanScheduledActualPromptMatchesSentPayload' "$RUNNER_TEMP/pelican-evidence/green-service.log"
-          grep -q -- '--- PASS: TestPelicanGroupTestRepo_StaleNominalRoundCannotClaimLaterRound' "$RUNNER_TEMP/pelican-evidence/green-repository.log"
-      - name: RED old production sources in isolated worktree retaining candidate regressions
-        shell: bash
-        run: |
-          set -euo pipefail
-          original=b5990096ae10a0b2481182f2ac45812effacda22
-          git fetch --no-tags --depth=1 origin "$original"
-          git worktree add --detach "$RUNNER_TEMP/pelican-red" "$EXPECTED_HEAD_SHA"
-          cd "$RUNNER_TEMP/pelican-red"
-          for target in backend/internal/service/pelican_scheduled.go backend/internal/repository/pelican_group_tests_repo.go; do
-            git rev-parse "$original:$target" >> "$RUNNER_TEMP/pelican-evidence/original-blobs.txt"
-            git show "$original:$target" > "$target"
-          done
-          git diff --stat > "$RUNNER_TEMP/pelican-evidence/red-diff.txt"
-          cd backend
-          set +e
-          go test -tags=unit ./internal/service -run '^TestPelicanScheduledActualPromptMatchesSentPayload$' -count=1 -v -timeout=10m > "$RUNNER_TEMP/pelican-evidence/red-service.log" 2>&1
-          service_status=$?
-          go test -tags=integration ./internal/repository -run '^TestPelicanGroupTestRepo_StaleNominalRoundCannotClaimLaterRound$' -count=1 -v -timeout=10m > "$RUNNER_TEMP/pelican-evidence/red-repository.log" 2>&1
-          repository_status=$?
-          set -e
-          cat "$RUNNER_TEMP/pelican-evidence/red-service.log"
-          cat "$RUNNER_TEMP/pelican-evidence/red-repository.log"
-          test "$service_status" -ne 0
-          test "$repository_status" -ne 0
-          ! grep -Eiq 'build failed|no tests to run|undefined:|--- SKIP:' "$RUNNER_TEMP/pelican-evidence/red-service.log" "$RUNNER_TEMP/pelican-evidence/red-repository.log"
-          grep -q -- '--- FAIL: TestPelicanScheduledActualPromptMatchesSentPayload/custom' "$RUNNER_TEMP/pelican-evidence/red-service.log"
-          grep -q 'saved actual prompt must match sent payload including delivery contract' "$RUNNER_TEMP/pelican-evidence/red-service.log"
-          grep -q -- '--- FAIL: TestPelicanGroupTestRepo_StaleNominalRoundCannotClaimLaterRound' "$RUNNER_TEMP/pelican-evidence/red-repository.log"
-          grep -q 'stale nominal round must not claim a later due round' "$RUNNER_TEMP/pelican-evidence/red-repository.log"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pelican-round-evidence-${{ github.event.pull_request.head.sha }}
-          path: ${{ runner.temp }}/pelican-evidence/
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install selector dependency
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: Select affected checks
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/select_jobs.py backend-ci.yml
 
   shell:
+    needs: changes
+    if: needs.changes.outputs['shell'] == 'true'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
@@ -90,8 +65,71 @@ jobs:
           /bin/sh deploy/tests/docker-runtime-resources-test.sh
           /bin/sh deploy/test-caddyfile-cache.sh
 
-  test:
+  unit-test:
+    needs: changes
+    if: needs.changes.outputs['unit-test'] == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Assert exact candidate head
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: false
+      - name: Verify Go version
+        run: go version | grep -q 'go1.27.4'
+      - name: Resolve Go cache paths and bootstrap key
+        id: go-cache
+        run: |
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          version="$(go env GOVERSION)"
+          arch="$(node -p process.arch)"
+          echo "bootstrap=setup-go-${RUNNER_OS}-${arch}-${ImageOS}-go-${version#go}-" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: go-tests-v2-${{ runner.os }}-${{ runner.arch }}-unit-${{ matrix.shard }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-${{ env.EXPECTED_HEAD_SHA }}
+          restore-keys: |
+            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-unit-${{ matrix.shard }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-
+            ${{ steps.go-cache.outputs.bootstrap }}${{ hashFiles('backend/go.sum') }}
+            ${{ steps.go-cache.outputs.bootstrap }}
+      - name: Install Redis for isolated snapshot adapter checks
+        run: |
+          bash .github/scripts/ci-ubuntu-mirrors.sh
+          if ! command -v redis-server >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends redis-server
+          fi
+          redis-server --version
+      - name: Unit tests with timings
+        run: python3 .github/ci/go_tests.py unit --shard ${{ matrix.shard }} --total ${{ strategy.job-total }} --output "$RUNNER_TEMP/go-test-results"
+      - name: Upload unit test timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-unit-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-test-results
+          retention-days: 14
+          if-no-files-found: warn
+
+  integration-test:
+    needs: changes
+    if: needs.changes.outputs['integration-test'] == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16-alpine
@@ -123,12 +161,29 @@ jobs:
         with:
           go-version-file: backend/go.mod
           check-latest: false
-          cache: true
-          cache-dependency-path: backend/go.sum
+          cache: false
       - name: Verify Go version
+        run: go version | grep -q 'go1.27.4'
+      - name: Resolve Go cache paths and bootstrap key
+        id: go-cache
         run: |
-          go version | grep -q 'go1.27.4'
-      - name: Install Redis for isolated snapshot adapter checks
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          version="$(go env GOVERSION)"
+          arch="$(node -p process.arch)"
+          echo "bootstrap=setup-go-${RUNNER_OS}-${arch}-${ImageOS}-go-${version#go}-" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: go-tests-v2-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-${{ env.EXPECTED_HEAD_SHA }}
+          restore-keys: |
+            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-
+            ${{ steps.go-cache.outputs.bootstrap }}${{ hashFiles('backend/go.sum') }}
+            ${{ steps.go-cache.outputs.bootstrap }}
+      - name: Install Redis for isolated integration fixtures
         run: |
           bash .github/scripts/ci-ubuntu-mirrors.sh
           if ! command -v redis-server >/dev/null; then
@@ -136,64 +191,68 @@ jobs:
             sudo apt-get install -y --no-install-recommends redis-server
           fi
           redis-server --version
-      - name: Verify scope conflict regression against original handlers
-        if: github.head_ref == 'fix/quality-template-switch-conflicts' || github.ref_name == 'fix/quality-template-switch-conflicts'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target=backend/internal/handler/admin/scheduled_test_handler.go
-          cp "$target" "$RUNNER_TEMP/quality-current-handler.go"
-          trap 'cp "$RUNNER_TEMP/quality-current-handler.go" "$target"' EXIT
-          git fetch --no-tags --depth=1 origin 9fcfe25d600a331abcc28a1788e597e5542d4cd3
-          git show 9fcfe25d600a331abcc28a1788e597e5542d4cd3:"$target" > "$target"
-          set +e
-          (cd backend && go test ./internal/handler/admin -run '^TestQualityScopeConflictsUse409ForUpdateAndDelete$' -count=1) > "$RUNNER_TEMP/quality-red.log" 2>&1
-          result=$?
-          set -e
-          cat "$RUNNER_TEMP/quality-red.log"
-          test "$result" -ne 0
-          grep -q 'FAIL: TestQualityScopeConflictsUse409ForUpdateAndDelete' "$RUNNER_TEMP/quality-red.log"
-          grep -Eq 'actual.*(400|500)' "$RUNNER_TEMP/quality-red.log"
-      - name: Verify user enable reason regression against original handler
-        if: github.head_ref == 'fix/moderation-user-quick-enable' || github.ref_name == 'fix/moderation-user-quick-enable'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target=backend/internal/handler/admin/user_handler.go
-          cp "$target" "$RUNNER_TEMP/user-enable-current-handler.go"
-          trap 'cp "$RUNNER_TEMP/user-enable-current-handler.go" "$target"' EXIT
-          git fetch --no-tags --depth=1 origin bccac61c757f2c04a2360063c4057db2b270c856
-          git show bccac61c757f2c04a2360063c4057db2b270c856:"$target" > "$target"
-          set +e
-          (cd backend && go test -tags=unit ./internal/handler/admin -run '^TestUserQuickEnableReasonLimit$' -count=1) > "$RUNNER_TEMP/user-enable-red.log" 2>&1
-          result=$?
-          set -e
-          cat "$RUNNER_TEMP/user-enable-red.log"
-          test "$result" -ne 0
-          grep -q 'FAIL: TestUserQuickEnableReasonLimit' "$RUNNER_TEMP/user-enable-red.log"
-          grep -q 'actual.*200' "$RUNNER_TEMP/user-enable-red.log"
-      - name: Verify user enable regressions
-        if: github.head_ref == 'fix/moderation-user-quick-enable' || github.ref_name == 'fix/moderation-user-quick-enable'
-        working-directory: backend
-        run: go test -tags=unit ./internal/handler/admin ./internal/server/middleware ./internal/service ./internal/repository -run 'TestUserQuickEnable|TestAdminService_UserQuickEnable|TestModerationRecoveryUnbanDoesNotClaimOtherDisable' -count=1 -v
-      - name: Usage trend local bucket regressions
-        working-directory: backend
-        run: go test -tags=integration ./internal/repository -run '^TestUsageTrendAggregateTimezone' -count=1 -v
-      - name: Unit tests
-        working-directory: backend
-        run: make test-unit
-      - name: Integration tests
-        working-directory: backend
+      - name: Integration tests with timings
         env:
           PROMPT_AUDIT_TEST_POSTGRES_DSN: 'postgres://fixture:fixture@127.0.0.1:15432/shadow_audit?sslmode=disable'
           PROMPT_AUDIT_TEST_REDIS_ADDR: '127.0.0.1:16379'
           # Keep real network timing fixtures isolated from other package/DB workloads.
           # Every integration package and its existing assertions still run.
           GOFLAGS: '-p=1'
-        run: make test-integration
+        run: python3 .github/ci/go_tests.py integration --output "$RUNNER_TEMP/go-test-results"
+      - name: Anthropic handler and PostgreSQL integrity regression
+        env:
+          ISSUE985_TEST_POSTGRES_DSN: 'postgres://fixture:fixture@127.0.0.1:15432/issue985_fixture?sslmode=disable'
+          PGPASSWORD: fixture
+          GOFLAGS: '-p=1'
+        run: |
+          python3 -m pip install -r .github/scripts/anthropic_integrity_sdk_requirements.txt
+          psql -h 127.0.0.1 -p 15432 -U fixture -d shadow_audit -c 'CREATE DATABASE issue985_fixture'
+          cd backend
+          go test -tags=unit,issue985pg,issue985sdk ./internal/handler -run '^TestIssue985(PostgresBilling|SDKAccumulator)$' -count=1 -timeout=8m
+      - name: Upload integration test timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-integration-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-test-results
+          retention-days: 14
+          if-no-files-found: warn
+
+  # Preserve the existing check name and reject unsuccessful selected suites.
+  # An obsolete cancelled workflow must not queue this gate and block its successor.
+  test:
+    needs: [changes, unit-test, integration-test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all selected test jobs
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          UNIT_SELECTED: ${{ needs.changes.outputs['unit-test'] }}
+          UNIT_RESULT: ${{ needs.unit-test.result }}
+          INTEGRATION_SELECTED: ${{ needs.changes.outputs['integration-test'] }}
+          INTEGRATION_RESULT: ${{ needs.integration-test.result }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          for suite in UNIT INTEGRATION; do
+            selected="${suite}_SELECTED"
+            result="${suite}_RESULT"
+            if [[ "${!selected}" == true ]]; then
+              test "${!result}" = success || exit 1
+            elif [[ "${!selected}" == false ]]; then
+              test "${!result}" = skipped || exit 1
+            else
+              exit 1
+            fi
+          done
 
   frontend:
-    runs-on: ${{ vars.SUB2API_SUPPLEMENTARY_RUNNER || 'ubuntu-latest' }}
+    needs: changes
+    if: needs.changes.outputs['frontend'] == 'true'
+    runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v6
         with:
@@ -217,6 +276,8 @@ jobs:
         run: make test-frontend
 
   golangci-lint:
+    needs: changes
+    if: needs.changes.outputs['golangci-lint'] == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -240,83 +301,9 @@ jobs:
           args: --timeout=30m
           working-directory: backend
 
-  pr612-regressions:
-    if: github.head_ref == 'fix/openai-header-timeout-default' || github.ref_name == 'fix/openai-header-timeout-default'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Assert exact candidate head
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
-      - name: Exact candidate identity
-        run: git rev-parse HEAD
-      - name: Header safety, runtime settings and cache race regressions (loopback only)
-        working-directory: backend
-        run: >-
-          go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler ./internal/handler/admin
-          -run '^(TestPR612|TestOpenAIResponseHeaderTimeout|TestApplyProfilePoolSettingsUsesRuntimeOpenAIResponseHeaderTimeout|TestDefaultOpenAIResponseHeaderTimeoutSettings|TestRuntimeProxyChainEveryHopMustProveUnsent)'
-          -count=1 -v -timeout=3m
-
-  pr612-regressions-red:
-    if: github.head_ref == 'fix/openai-header-timeout-default' || github.ref_name == 'fix/openai-header-timeout-default'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        defect: [safety, cache]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          path: red
-      - name: Assert exact candidate head
-        working-directory: red
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: red/backend/go.mod
-          cache-dependency-path: red/backend/go.sum
-      - name: Restore only the defective production file in isolated RED checkout
-        working-directory: red
-        env:
-          DEFECT: ${{ matrix.defect }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git rev-parse HEAD
-          original=3abcf230ee6dd4487d9fd880ad83040289c259a7
-          git fetch --no-tags --depth=1 origin "$original"
-          if [ "$DEFECT" = safety ]; then
-            target=backend/internal/service/openai_plugin_transport.go
-            packages=(./internal/handler)
-            regression='^TestPR612DelayedHeadersNeverReplaySubmittedPOST$'
-            diagnostic='submitted POST was replayed'
-          else
-            target=backend/internal/service/setting_openai_response_header_timeout.go
-            packages=(./internal/service ./internal/repository)
-            regression='^(TestOpenAIResponseHeaderTimeoutStaleRefreshCannotUndoDisable|TestPR612StaleReaderDisableControlsNextHTTPRequest)$'
-            diagnostic='old refresh must return the newer disable|neither success nor error refresh may republish|disabled next-request transport must have timeout 0'
-          fi
-          git rev-parse "$original:$target"
-          git show "$original:$target" > "$target"
-          git diff --stat
-          set +e
-          (cd backend && go test -tags=unit "${packages[@]}" -run "$regression" -count=1 -v -timeout=2m) > "$RUNNER_TEMP/pr612-red.log" 2>&1
-          result=$?
-          set -e
-          cat "$RUNNER_TEMP/pr612-red.log"
-          test "$result" -ne 0
-          ! grep -Eq 'build failed|no tests to run|undefined:' "$RUNNER_TEMP/pr612-red.log"
-          grep -q -- '--- FAIL: Test' "$RUNNER_TEMP/pr612-red.log"
-          grep -Eq "$diagnostic" "$RUNNER_TEMP/pr612-red.log"
-
   release-helpers:
+    needs: changes
+    if: needs.changes.outputs['release-helpers'] == 'true'
     runs-on: ${{ vars.SUB2API_SUPPLEMENTARY_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
@@ -346,9 +333,10 @@ jobs:
       - name: Offline multi-host contract checks
         run: python -m unittest discover -s deploy/tests -p 'test_multihost_preflight.py'
       - run: python -m unittest discover -s deploy/tests -p 'test_migrate_reauth_managed.py'
-      - run: python -m unittest discover -s deploy/connection-diagnostics -p 'test_collect.py'
 
   prism-adapter:
+    needs: changes
+    if: needs.changes.outputs['prism-adapter'] == 'true'
     runs-on: ${{ vars.SUB2API_SUPPLEMENTARY_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6

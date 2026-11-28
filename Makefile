@@ -1,7 +1,23 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/settings/ModelPlazaCurrencySettings.spec.ts \
+	src/utils/__tests__/plazaCurrency.spec.ts \
+	src/components/modelPlaza/__tests__/ModelPlazaContent.currency.spec.ts \
+	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
+	src/components/modelPlaza/__tests__/PlazaModelPricingTable.video.spec.ts \
+	src/components/modelPlaza/__tests__/PlazaGroupSection.spec.ts \
+	src/components/common/__tests__/Select.spec.ts \
+	src/components/account/__tests__/AccountUsageCell.spec.ts \
+	src/views/admin/__tests__/ChannelsView.bedrockCompat.spec.ts \
+	src/views/admin/__tests__/ChannelsView.ultrafastPricing.spec.ts \
+	src/views/admin/__tests__/GroupsView.codexManifest.spec.ts \
+	src/views/admin/__tests__/GroupsView.openaiForcedTier.spec.ts \
+	src/views/admin/__tests__/groupsOpenAIFast.spec.ts \
+	src/views/admin/__tests__/UsersView.spec.ts \
+	src/components/user/__tests__/UserLiveUsageCell.spec.ts \
 	src/components/common/__tests__/NewFeatureBadge.spec.ts \
+	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/group/__tests__/GroupAntiDistillationSettings.spec.ts \
 	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
 	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
@@ -14,7 +30,6 @@ FRONTEND_CRITICAL_VITEST := \
 	src/utils/__tests__/ccswitchImport.spec.ts \
 	src/components/settings/SmartOpsSidebarSettings.spec.ts \
 	src/utils/__tests__/smartOpsSidebar.spec.ts \
-	src/components/settings/BalanceForecastSettings.spec.ts \
 	src/components/admin/user/__tests__/UserAutoCreditModal.spec.ts \
 	src/components/admin/user/__tests__/UserBalanceHistoryModal.spec.ts \
 	src/components/common/__tests__/VipAutoCreditNotice.spec.ts \
@@ -49,10 +64,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/groupCacheTest.spec.ts \
 	src/views/admin/__tests__/GroupCacheTestView.spec.ts \
 	src/components/account/__tests__/OpenAIRequestTimezoneField.spec.ts \
-	src/components/admin/__tests__/HarvestGatewayBorrowPanel.spec.ts \
 	src/components/admin/__tests__/AstraGatewayRuntime.spec.ts \
 	src/components/admin/__tests__/AstraGatewayHistory.spec.ts \
 	src/views/admin/ops/__tests__/TokenGuardV2View.spec.ts \
+	src/components/admin/operations/__tests__/OpenAIReloginSettings.spec.ts \
+	src/api/admin/__tests__/openaiRelogin.spec.ts \
 	src/features/channel-monitor-v2/__tests__/MonitorCandySettings.spec.ts \
 	src/features/channel-monitor-v2/__tests__/MonitorStatusCards.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorCards.spec.ts \
@@ -67,8 +83,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/stores/__tests__/supportTickets.spec.ts \
 	src/views/admin/__tests__/ChannelMonitorView.modeSwitch.spec.ts \
 	src/views/admin/__tests__/AccountQualityView.spec.ts \
+	src/views/admin/__tests__/AccountsView.lite.spec.ts \
+	src/api/__tests__/admin.accounts.upstreamBillingProbe.spec.ts \
 	src/views/admin/__tests__/AccountsView.bulkEdit.spec.ts \
 	src/views/admin/__tests__/AccountsView.declarationRefresh.spec.ts \
+	src/views/admin/__tests__/AccountsView.newAPIConfig.spec.ts \
 	src/utils/__tests__/accountUpstreamModelAutoSync.spec.ts \
 	src/utils/__tests__/qualityRulePatch.spec.ts \
 	src/components/admin/operations/__tests__/QualityOwnershipReview.spec.ts \
@@ -88,9 +107,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/common/__tests__/DateRangePicker.midnight.spec.ts \
 	src/components/admin/usage/__tests__/UsageStatsCards.spec.ts \
 	src/components/admin/usage/__tests__/UsageCleanupDialog.spec.ts \
+	src/components/usage/__tests__/UsageApiGuide.spec.ts \
 	src/views/user/__tests__/UsageView.spec.ts \
-	src/components/usage/__tests__/TrafficPanel.spec.ts \
-	src/api/__tests__/traffic.spec.ts \
 	src/views/user/__tests__/UsageEntryView.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/LatencyObservabilityPanel.spec.ts \
@@ -114,13 +132,16 @@ FRONTEND_CRITICAL_VITEST := \
 	src/composables/__tests__/useModelWhitelist.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
 	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
+	src/components/account/__tests__/NewAPIUpstreamConfigDialog.spec.ts \
 	src/components/account/__tests__/OpenAIReferralCell.spec.ts \
 	src/components/account/__tests__/OpenAIReferralCell.transport.spec.ts \
 	src/components/account/__tests__/OpenAIQuotaResetCell.spark_shadow.spec.ts \
 	src/components/account/__tests__/ExcelBPS403Badge.spec.ts \
+	src/components/account/__tests__/BatchUpstreamWhitelist.spec.ts \
 	src/components/account/__tests__/BulkEditAccountModal.spec.ts \
 	src/constants/__tests__/platforms.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.platformCatalog.spec.ts \
+	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
@@ -147,7 +168,6 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/admin.accounts.performance.spec.ts \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
-	src/views/admin/__tests__/HarvestFlowView.spec.ts \
 	src/views/admin/settings/MihomoSettings.spec.ts \
 	src/views/admin/settings/MihomoCountryFilter.spec.ts \
 	src/features/channel-monitor-v2/__tests__/designSystem.structure.spec.ts \

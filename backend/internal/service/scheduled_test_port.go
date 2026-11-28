@@ -7,6 +7,10 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
+	// Result-only evidence from the terminal answer request and the round classifier.
+	QualityHTTPStatus int             `json:"quality_http_status,omitempty"`
+	Quality429Streak  int             `json:"quality_429_streak,omitempty"`
+	Ciallo            *CialloEvidence `json:"ciallo,omitempty"`
 	// Optional display name stored in the existing configuration JSON.
 	RuleName string `json:"rule_name,omitempty"`
 	// Filled only on saved result snapshots, never used to configure a rule.
@@ -37,6 +41,7 @@ type PelicanTestConfig struct {
 
 // ScheduledTestPlan represents a scheduled test plan domain model.
 type ScheduledTestPlan struct {
+	degradationRetest bool
 	// Populated only from the repository's one-shot manual trigger marker.
 	ManualQualityRun      bool              `json:"-"`
 	ManualQualityRunID    string            `json:"-"`
@@ -68,6 +73,9 @@ type ScheduledTestPlan struct {
 
 // ScheduledTestResult represents a single test execution result.
 type ScheduledTestResult struct {
+	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
+	grokRecovery *grokTestRecovery
+
 	// Runtime-only; set solely from an actual own-credential OAuth HTTP 401.
 	DirectOAuth401        bool `json:"-"`
 	DirectOAuthRevoked401 bool `json:"-"`
@@ -128,6 +136,7 @@ type ScheduledTestResultRepository interface {
 }
 
 type QualityHistoryResult struct {
+	Quality429Streak int `json:"quality_429_streak,omitempty"`
 	PelicanHistoryResult
 	PassedCount  int     `json:"passed_count"`
 	SkippedCount int     `json:"skipped_count"`

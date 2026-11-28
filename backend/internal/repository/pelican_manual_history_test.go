@@ -38,10 +38,10 @@ func TestPelicanManualHistorySurvivesStaleAccountEdit(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	mock.ExpectQuery(`(?s)SELECT.*FOR NO KEY UPDATE`).
-		WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "opencode_group_unchanged", "opencode_auto", "opencode_snapshot", "current_extra"}).
-			AddRow(false, false, false, nil, nil, nil, nil, nil, nil, false, nil, nil, []byte(`{"pelican_manual_history":[{"id":"latest"}]}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "opencode_group_unchanged", "opencode_auto", "opencode_snapshot", "current_extra", "concurrency"}).
+			AddRow(false, false, false, nil, nil, nil, nil, nil, nil, false, nil, nil, []byte(`{"pelican_manual_history":[{"id":"latest"}]}`), 1))
 	account := &service.Account{ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}
-	extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+	extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{})
 	require.NoError(t, err)
 	require.Equal(t, []any{map[string]any{"id": "latest"}}, extra[service.PelicanManualHistoryKey])
 	require.NoError(t, mock.ExpectationsWereMet())
