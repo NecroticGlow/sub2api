@@ -10,6 +10,11 @@
 
 ## 当前保留的定制
 
+- 2026-11-29：反重力新增独立 HTTP/SSE 入口 `/agy/`，通过回环代理过滤完整
+  ping/heartbeat/keepalive 心跳帧；正文、工具、用量、错误和结束事件保留。
+  不改原入口、账号、计费或全局心跳，不自动重放请求。实现、合成回归及
+  Nginx 配置位于 `deploy/agy-sse-proxy/`。部署与真实客户端验收分别报告。
+
 | 功能 | 必须保留的行为 | 实现与回归入口 |
 | --- | --- | --- |
 | DeepSeek 定价 | 官方美元价 ×7 的数值口径；旧 V4 Flash 与 V4.1 Flash 不混价，Pro 同样 ×7；不是再次叠加汇率。现有渠道覆盖和计费策略不得被上游价格表静默替换。 | `backend/internal/service/billing_service.go`、`billing_deepseek_test.go` |
