@@ -148,7 +148,7 @@ func (r *accountRepository) ListSchedulableModelCatalogByGroupIDs(ctx context.Co
 	for start := 0; start < len(ids); start += 200 {
 		end := min(start+200, len(ids))
 		batch := ids[start:end]
-		rows, err := r.schedulableAccountsQuery(time.Now()).Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDIn(batch...))).All(ctx)
+		rows, err := r.schedulableAccountsQuery(ctx, time.Now()).Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDIn(batch...))).All(ctx)
 		if err != nil {
 			return nil, err
 		}
