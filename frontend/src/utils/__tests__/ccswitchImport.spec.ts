@@ -6,7 +6,9 @@ import {
   OPENAI_CC_SWITCH_CODEX_MODEL,
   buildCcSwitchImportDeeplink,
   ccSwitchModelsUrls,
-  parseCcSwitchModelIds
+  parseCcSwitchModelIds,
+  ccSwitchMinimumVersion,
+  buildCodeBuddyConfig
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
 
@@ -16,6 +18,21 @@ function paramsFromDeeplink(deeplink: string): URLSearchParams {
 }
 
 describe('ccswitchImport utils', () => {
+  it.each([
+    ['claude-desktop', 'anthropic', 'claude-opus-4-8', '4.0.26'],
+    ['dsh', 'deepseek', 'deepseek-chat', '4.0.26'],
+    ['agy', 'openai', 'gpt-6-astra', '4.0.49'],
+    ['agy', 'deepseek', 'deepseek-chat', '4.0.50'],
+    ['agy', 'gemini', 'gemini-4-neon', undefined],
+    ['codex', 'openai', 'gpt-6-astra', undefined]
+  ] as const)('states the released compatibility requirement for %s / %s / %s', (app, platform, model, expected) => {
+    expect(ccSwitchMinimumVersion({ app, platform, model })).toBe(expected)
+  })
+
+  it('requires the version that introduced the optional Desktop Fable mapping', () => {
+    expect(ccSwitchMinimumVersion({ app: 'claude-desktop', fableModel: 'claude-fable-4-8' })).toBe('4.0.52')
+  })
+
   it('deduplicates model endpoints and falls back to the fixed import gateway', () => {
     expect(ccSwitchModelsUrls('https://wanwuplus.com/v1/', 'https://current-site.example.com')).toEqual([
       'https://current-site.example.com/v1/models', 'https://wanwuplus.com/v1/models'
@@ -44,7 +61,7 @@ describe('ccswitchImport utils', () => {
     expect(parseCcSwitchModelIds(payload)).toEqual([])
   })
 
-  it.each(['https://wanwuplus.com', 'https://wanwuplus.com/', 'https://wanwuplus.com/v1', 'https://wanwuplus.com/v1/'])('uses exactly one /v1 for the balance query from %s', baseUrl => {
+  it.each(['https://wanwuplus.com', 'https://wanwuplus.com/', 'https://wanwuplus.com/v1', 'https://wanwuplus.com/v1/', 'https://wanwuplus.com/v1/chat/completions'])('uses exactly one /v1 for the balance query from %s', baseUrl => {
     const script = CC_SWITCH_USAGE_SCRIPT.replaceAll('{{baseUrl}}', baseUrl).replaceAll('{{apiKey}}', 'test-key')
     const config = Function(`return ${script}`)()
     expect(config.request.url).toBe('https://wanwuplus.com/v1/usage')
@@ -81,6 +98,80 @@ describe('ccswitchImport utils', () => {
     apiKey: 'sk-test',
     usageScript: 'return true'
   }
+
+  it.each([
+    ['anthropic', 'anthropic', ''],
+    ['deepseek', 'openai_chat', ''],
+    ['openai', 'openai_responses', ''],
+    ['gemini', 'gemini_native', ''],
+    ['antigravity', 'gemini_native', '/antigravity']
+  ] as const)('imports the separate Desktop app for %s with its real model and upstream protocol', (platform, format, suffix) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, app: 'claude-desktop', platform, model: 'selected-model'
+    }))
+    expect(params.get('app')).toBe('claude-desktop')
+    expect(params.get('apiFormat')).toBe(format)
+    expect(params.get('model')).toBe('selected-model')
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + suffix)
+    expect(params.get('homepage')).toBe(baseInput.homepage)
+    expect(params.get('apiKey')).toBe(baseInput.apiKey)
+    expect(params.has('config')).toBe(false)
+  })
+
+  it('exports the four Desktop role overrides without inventing aliases for the upstream model', () => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, app: 'claude-desktop', platform: 'deepseek', model: 'deepseek-chat',
+      sonnetModel: ' deepseek-flash ', opusModel: 'deepseek-pro', haikuModel: 'deepseek-fast', fableModel: 'deepseek-main'
+    }))
+    expect(params.get('model')).toBe('deepseek-chat')
+    expect(params.get('sonnetModel')).toBe('deepseek-flash')
+    expect(params.get('opusModel')).toBe('deepseek-pro')
+    expect(params.get('haikuModel')).toBe('deepseek-fast')
+    expect(params.get('fableModel')).toBe('deepseek-main')
+  })
+
+  it('allows native Anthropic Desktop discovery and rejects a missing model for routed formats', () => {
+    expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app: 'claude-desktop', platform: 'anthropic' })).not.toThrow()
+    expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app: 'claude-desktop', platform: 'openai' })).toThrow('model is required')
+  })
+
+  it('imports WorkBuddy using its full Chat Completions endpoint even for an OpenAI group', () => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, app: 'workbuddy', platform: 'openai', model: 'gpt-6-astra'
+    }))
+    expect(params.get('app')).toBe('workbuddy')
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('model')).toBe('gpt-6-astra')
+    expect(params.get('endpoint')).toBe('https://wanwuplus.com/v1/chat/completions')
+    expect(params.get('homepage')).toBe(baseInput.homepage)
+    expect(params.get('apiKey')).toBe(baseInput.apiKey)
+  })
+
+  it.each([
+    ['deepseek', 'openai_chat', '/v1'],
+    ['openai', 'openai_responses', '/v1'],
+    ['anthropic', 'anthropic', '']
+  ] as const)('imports ZCode for %s with a supported format', (platform, format, suffix) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, app: 'zcode', platform, model: 'selected-model'
+    }))
+    expect(params.get('app')).toBe('zcode')
+    expect(params.get('apiFormat')).toBe(format)
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + suffix)
+    expect(params.get('model')).toBe('selected-model')
+  })
+
+  it('exports valid native CodeBuddy JSON without a failing provider deep link or guessed limits', () => {
+    const input = { ...baseInput, platform: 'deepseek' as const, model: 'vendor/model', apiKey: 'sk-"\\中文-key', providerName: '万物 "测试"' }
+    const config = JSON.parse(buildCodeBuddyConfig(input))
+    expect(config).toEqual({ models: [{
+      id: 'vendor/model', name: 'vendor/model', vendor: input.providerName,
+      url: 'https://wanwuplus.com/v1/chat/completions', apiKey: input.apiKey, supportsToolCall: true
+    }] })
+    expect(config.availableModels).toBeUndefined()
+    expect(() => buildCcSwitchImportDeeplink({ ...input, app: 'codebuddy' })).toThrow('manual models.json')
+    expect(() => buildCodeBuddyConfig({ ...input, model: ' ' })).toThrow('model is required')
+  })
 
   it.each([
     ['deepseek', 'openai_chat', '/v1'],
@@ -122,7 +213,7 @@ describe('ccswitchImport utils', () => {
     expect(params.has('config')).toBe(false)
   })
 
-  it.each(['dsh', 'agy'] as const)('rejects an incomplete %s import instead of using a different model', app => {
+  it.each(['dsh', 'agy', 'workbuddy', 'zcode'] as const)('rejects an incomplete %s import instead of using a different model', app => {
     expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app, model: ' ' })).toThrow('model is required')
   })
 

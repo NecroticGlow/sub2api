@@ -42,6 +42,28 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 describe('Connection hub (upstream SEC-3/5/11 scenarios adapted to native Key API)', () => {
+  it.each(['claude-desktop', 'dsh', 'agy', 'workbuddy', 'codebuddy', 'zcode'])('offers a dedicated %s card and preselects that client in the shared import modal', async client => {
+    mocks.list.mockResolvedValue(result([key(7, 'deepseek')]))
+    const { wrapper } = await render()
+    const cards = wrapper.findAll('[data-testid^="connect-agent-card-"]').map(item => item.attributes('data-testid'))
+    expect(cards).toEqual(['claude', 'claude-desktop', 'codex', 'dsh', 'agy', 'workbuddy', 'codebuddy', 'zcode', 'ccswitch', 'gemini'].map(id => `connect-agent-card-${id}`))
+    await pickClient(wrapper, client)
+    await wrapper.get('select#connect-key').setValue('7')
+    expect(wrapper.find('[data-testid="connect-manual"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="connect-import"]').trigger('click')
+    expect(wrapper.getComponent(CcSwitchImportModal).props('initialApp')).toBe(client)
+    await pickClient(wrapper, 'ccswitch')
+    expect(wrapper.findComponent(CcSwitchImportModal).exists()).toBe(false)
+  })
+
+  it('allows Desktop local routing with an OpenAI Key that cannot use server-side Messages dispatch', async () => {
+    const { wrapper } = await render()
+    await pickClient(wrapper, 'claude-desktop')
+    await wrapper.get('select#connect-key').setValue('2')
+    await wrapper.get('[data-testid="connect-import"]').trigger('click')
+    expect(wrapper.getComponent(CcSwitchImportModal).props()).toMatchObject({ initialApp: 'claude-desktop', apiKey: { id: 2 } })
+  })
+
   it('selects native configuration for the chosen client without exposing secrets in the page', async () => {
     const { wrapper } = await render()
     expect(wrapper.html()).not.toContain('fixture-only')
@@ -103,6 +125,12 @@ describe('Connection hub (upstream SEC-3/5/11 scenarios adapted to native Key AP
     mocks.settings.mockResolvedValue({ hide_ccs_import_button: true })
     const { wrapper } = await render()
     expect(wrapper.find('[data-testid="connect-agent-card-ccswitch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-dsh"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-agy"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-workbuddy"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-codebuddy"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-zcode"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-agent-card-claude-desktop"]').exists()).toBe(false)
   })
   it('shows a retryable error and does not enable stale configuration', async () => {
     mocks.list.mockRejectedValueOnce(Error('offline'))

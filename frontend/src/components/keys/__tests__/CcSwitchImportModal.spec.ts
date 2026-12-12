@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import CcSwitchImportModal from '../CcSwitchImportModal.vue'
 import type { ApiKey } from '@/types'
+import type { CcSwitchApp } from '@/utils/ccswitchImport'
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: { detail?: string }) => `${key}${params?.detail ? `: ${params.detail}` : ''}` }) }))
+const copyMock = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: copyMock }) }))
+
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: { detail?: string; version?: string }) => `${key}${params?.detail ? `: ${params.detail}` : params?.version ? `: ${params.version}` : ''}` }) }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
 vi.mock('@/api/keys', () => ({ keysAPI: { getModels: async (id: number, options: unknown) => {
   const result = await fetchMock(id, options)
@@ -16,9 +20,9 @@ let fetchMock: ReturnType<typeof vi.fn>
 const key = (id = 1, platform = 'openai') => ({ id, key: `synthetic-key-${id}`, group: { id, platform } }) as ApiKey
 const response = (payload: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => payload })
 
-function createWrapper(show = true, apiKey = key()) {
+function createWrapper(show = true, apiKey = key(), initialApp?: CcSwitchApp) {
   const wrapper = mount(CcSwitchImportModal, {
-    props: { show, apiKey, publicSettings: null },
+    props: { show, apiKey, publicSettings: null, initialApp },
     global: {
       stubs: {
         BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
@@ -33,6 +37,7 @@ function createWrapper(show = true, apiKey = key()) {
 function mainSelect(wrapper: VueWrapper) { return wrapper.findAllComponents({ name: 'Select' })[0] }
 
 beforeEach(() => {
+  copyMock.mockReset().mockResolvedValue(true)
   fetchMock = vi.fn()
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Must not send keys through a cross-origin redirect') }))
 })
@@ -41,16 +46,88 @@ afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('CC Switch import model discovery', () => {
+  it('exports the Desktop app, chosen protocol and role mappings from its own hub entry', async () => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = createWrapper(true, key(1, 'deepseek'), 'claude-desktop')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="ccs-desktop-hint"]').text()).toContain('keys.ccsImport.claudeDesktopHint')
+    expect(wrapper.get('[data-testid="ccs-version-hint"]').text()).toContain('4.0.26')
+    const fields = wrapper.findAllComponents({ name: 'Select' })
+    expect(fields).toHaveLength(5)
+    for (const [index, value] of ['haiku-upstream', 'sonnet-upstream', 'opus-upstream', 'fable-upstream'].entries()) {
+      fields[index + 1].vm.$emit('update:modelValue', value)
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="ccs-version-hint"]').text()).toContain('4.0.52')
+    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.open')!.trigger('click')
+    const params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe('claude-desktop')
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('model')).toBe('deepseek-chat')
+    expect(params.get('sonnetModel')).toBe('sonnet-upstream')
+    expect(params.get('opusModel')).toBe('opus-upstream')
+    expect(params.get('haikuModel')).toBe('haiku-upstream')
+    expect(params.get('fableModel')).toBe('fable-upstream')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(copyMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['workbuddy', 'zcode'] as const)('launches the registered %s deep link only on request', async app => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = createWrapper(true, key(1, 'deepseek'), app)
+    await flushPromises()
+    expect(open).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.open')!.trigger('click')
+    const params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe(app)
+    expect(params.get('model')).toBe('deepseek-chat')
+    expect(copyMock).not.toHaveBeenCalled()
+  })
+
+  it('copies native CodeBuddy config on request and never launches an unsupported provider link', async () => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = createWrapper(true, key(1, 'deepseek'), 'codebuddy')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="codebuddy-manual"]').exists()).toBe(true)
+    expect(copyMock).not.toHaveBeenCalled()
+    expect(wrapper.html()).not.toContain('synthetic-key-1')
+    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.copyCodeBuddy')!.trigger('click')
+    const config = JSON.parse(copyMock.mock.calls[0][0])
+    expect(config.models[0]).toMatchObject({ id: 'deepseek-chat', apiKey: 'synthetic-key-1', url: 'https://wanwuplus.com/v1/chat/completions' })
+    expect(open).not.toHaveBeenCalled()
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('preselects the hub client and displays its actual minimum released version', async () => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const wrapper = createWrapper(true, key(1, 'deepseek'), 'dsh')
+    await flushPromises()
+    const hint = () => wrapper.get('[data-testid="ccs-version-hint"]')
+    expect(hint().text()).toContain('4.0.26')
+    expect(hint().get('a').attributes('href')).toBe('https://github.com/farion1231/cc-switch/releases')
+    expect(wrapper.findAll('button').find(item => item.text() === 'DeepSeek Harness')!.classes()).toContain('border-primary-500')
+    await wrapper.setProps({ initialApp: 'agy' })
+    await flushPromises()
+    expect(hint().text()).toContain('4.0.50')
+    mainSelect(wrapper).vm.$emit('update:modelValue', 'gpt-6-astra')
+    await flushPromises()
+    expect(hint().text()).toContain('4.0.49')
+  })
+
   it.each(['deepseek', 'grok'])('offers both new clients and keeps Gemini last for %s', async platform => {
     fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
     const wrapper = createWrapper(true, key(1, platform))
     await flushPromises()
     const labels = wrapper.findAll('button').map(button => button.text())
-    expect(labels.slice(0, 5)).toEqual(['Claude', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity'])
-    expect(labels.indexOf('Gemini')).toBe(platform === 'grok' ? 6 : 5)
+    expect(labels.slice(0, 9)).toEqual(['Claude Code', 'Claude Desktop', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity', 'WorkBuddy', 'CodeBuddy', 'ZCode'])
+    expect(labels.indexOf('Gemini')).toBe(platform === 'grok' ? 10 : 9)
   })
 
   it('exports the chosen model for each new client and prevents incomplete Antigravity imports', async () => {

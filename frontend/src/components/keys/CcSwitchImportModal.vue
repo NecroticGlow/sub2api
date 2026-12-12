@@ -1,5 +1,5 @@
 <template>
-  <BaseDialog :show="show" :title="t('keys.ccsImport.title')" width="narrow" @close="emit('close')">
+  <BaseDialog :show="show" :title="t(app === 'codebuddy' ? 'keys.ccsImport.codeBuddyTitle' : 'keys.ccsImport.title')" width="narrow" @close="emit('close')">
     <div class="space-y-4">
       <div>
         <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -21,6 +21,12 @@
             {{ option.label }}
           </button>
         </div>
+        <p v-if="minimumVersion" data-testid="ccs-version-hint" class="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
+          {{ t('keys.ccsImport.minimumVersion', { version: minimumVersion }) }}
+          <a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer" class="underline">
+            {{ t('keys.ccsImport.updateCcSwitch') }}
+          </a>
+        </p>
       </div>
 
       <div>
@@ -59,7 +65,19 @@
         </label>
       </div>
 
-      <template v-if="app === 'claude'">
+      <div v-if="app === 'codebuddy'" data-testid="codebuddy-manual" class="space-y-2 text-sm leading-6 text-gray-600 dark:text-gray-300">
+        <p>{{ t('keys.ccsImport.codeBuddyHint') }}</p>
+        <p>{{ t('keys.ccsImport.codeBuddyMerge') }}</p>
+        <a href="https://www.codebuddy.ai/docs/cli/models" target="_blank" rel="noopener noreferrer" class="text-primary-600 underline dark:text-primary-400">
+          {{ t('keys.ccsImport.codeBuddyDocs') }}
+        </a>
+      </div>
+
+      <p v-if="app === 'claude-desktop'" data-testid="ccs-desktop-hint" class="text-xs leading-5 text-gray-500 dark:text-gray-400">
+        {{ t('keys.ccsImport.claudeDesktopHint') }}
+      </p>
+
+      <template v-if="app === 'claude' || app === 'claude-desktop'">
         <div v-for="field in tieredFields" :key="field.key">
           <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
             {{ t(`keys.ccsImport.${field.key}Model`) }}
@@ -74,7 +92,7 @@
       <div class="flex justify-end space-x-3">
         <button @click="emit('close')" class="btn btn-secondary">{{ t('common.cancel') }}</button>
         <button @click="handleOpen" :disabled="!canImport" class="btn btn-primary">
-          {{ t('keys.ccsImport.open') }}
+          {{ t(app === 'codebuddy' ? 'keys.ccsImport.copyCodeBuddy' : 'keys.ccsImport.open') }}
         </button>
       </div>
     </template>
@@ -88,6 +106,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores'
 import { keysAPI } from '@/api/keys'
+import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey, PublicSettings } from '@/types'
 import {
   CC_SWITCH_PROVIDER_API_BASE_URL,
@@ -97,13 +116,16 @@ import {
   defaultCcSwitchModelForPlatform,
   requiresAgyModelLimits,
   validCcSwitchModelLimits,
+  ccSwitchMinimumVersion,
+  buildCodeBuddyConfig,
   type CcSwitchApp
 } from '@/utils/ccswitchImport'
 
-const props = defineProps<{ show: boolean; apiKey: ApiKey | null; publicSettings: PublicSettings | null }>()
+const props = defineProps<{ show: boolean; apiKey: ApiKey | null; publicSettings: PublicSettings | null; initialApp?: CcSwitchApp }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const { t } = useI18n()
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 
 const app = ref<CcSwitchApp>('claude')
 const providerName = ref('')
@@ -111,6 +133,7 @@ const mainModel = ref('')
 const haikuModel = ref('')
 const sonnetModel = ref('')
 const opusModel = ref('')
+const fableModel = ref('')
 const contextWindow = ref<number>()
 const maxOutputTokens = ref<number>()
 const models = ref<string[]>([])
@@ -120,21 +143,27 @@ let modelsRequestId = 0
 let modelsController: AbortController | null = null
 const platform = computed(() => props.apiKey?.group?.platform || 'anthropic')
 const modelOptions = computed(() => models.value.map(model => ({ value: model, label: model })))
+const minimumVersion = computed(() => ccSwitchMinimumVersion({ app: app.value, platform: platform.value, model: mainModel.value, fableModel: fableModel.value }))
 const needsModelLimits = computed(() => app.value === 'agy' && !!mainModel.value.trim() && requiresAgyModelLimits(mainModel.value))
 const canImport = computed(() => !!mainModel.value.trim()
   && (!needsModelLimits.value || validCcSwitchModelLimits(contextWindow.value, maxOutputTokens.value)))
 const tieredFields = computed(() => [
   { key: 'haiku', value: haikuModel },
   { key: 'sonnet', value: sonnetModel },
-  { key: 'opus', value: opusModel }
+  { key: 'opus', value: opusModel },
+  ...(app.value === 'claude-desktop' ? [{ key: 'fable', value: fableModel }] : [])
 ])
 const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
   const options: { value: CcSwitchApp; label: string }[] = [
-    { value: 'claude', label: 'Claude' },
+    { value: 'claude', label: 'Claude Code' },
+    { value: 'claude-desktop', label: 'Claude Desktop' },
     { value: 'codex', label: 'Codex' },
     { value: 'opencode', label: 'OpenCode' },
     { value: 'dsh', label: 'DeepSeek Harness' },
-    { value: 'agy', label: 'Antigravity' }
+    { value: 'agy', label: 'Antigravity' },
+    { value: 'workbuddy', label: 'WorkBuddy' },
+    { value: 'codebuddy', label: 'CodeBuddy' },
+    { value: 'zcode', label: 'ZCode' }
   ]
   if (platform.value === 'grok') options.push({ value: 'grokbuild', label: t('keys.ccsImport.grokBuild') })
   options.push({ value: 'gemini', label: 'Gemini' })
@@ -142,12 +171,13 @@ const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
 })
 
 function resetForm() {
-  app.value = defaultCcSwitchAppForPlatform(platform.value)
+  app.value = props.initialApp || defaultCcSwitchAppForPlatform(platform.value)
   providerName.value = (props.publicSettings?.site_name || 'sub2api').trim() || 'sub2api'
   mainModel.value = defaultCcSwitchModelForPlatform(platform.value)
   haikuModel.value = ''
   sonnetModel.value = ''
   opusModel.value = ''
+  fableModel.value = ''
   contextWindow.value = undefined
   maxOutputTokens.value = undefined
   models.value = []
@@ -159,6 +189,7 @@ function pickTieredDefaults() {
   if (!haikuModel.value) haikuModel.value = find('haiku')
   if (!sonnetModel.value) sonnetModel.value = find('sonnet')
   if (!opusModel.value) opusModel.value = find('opus')
+  if (!fableModel.value) fableModel.value = find('fable')
 }
 
 function cancelModelsRequest() {
@@ -212,6 +243,7 @@ watch([
   () => props.apiKey?.id,
   () => props.apiKey?.key,
   () => props.apiKey?.group?.id,
+  () => props.initialApp,
   platform
 ], ([show]) => {
   cancelModelsRequest()
@@ -234,14 +266,22 @@ function buildUsageScript(): string {
   })`
 }
 
-function handleOpen() {
+async function handleOpen() {
   const row = props.apiKey
   if (!row || !canImport.value) return
+  if (app.value === 'codebuddy') {
+    await copyToClipboard(buildCodeBuddyConfig({
+      platform: row.group?.platform, providerName: providerName.value.trim() || 'sub2api',
+      apiKey: row.key, model: mainModel.value
+    }))
+    return
+  }
   const deeplink = buildCcSwitchImportDeeplink({
     homepage: window.location.origin, platform: row.group?.platform, app: app.value,
     providerName: providerName.value.trim() || 'sub2api', apiKey: row.key,
     usageScript: buildUsageScript(), model: mainModel.value,
     haikuModel: haikuModel.value, sonnetModel: sonnetModel.value, opusModel: opusModel.value,
+    fableModel: app.value === 'claude-desktop' ? fableModel.value : undefined,
     contextWindow: contextWindow.value, maxOutputTokens: maxOutputTokens.value
   })
   try {

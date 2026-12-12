@@ -70,11 +70,11 @@
             <div class="min-w-0"><dt class="text-gray-500">{{ t('connectHub.group') }}</dt><dd class="break-words font-medium">{{ selectedKey.group?.name }} · {{ selectedKey.group?.platform }}</dd></div>
           </dl>
           <p v-if="(selectedKey.group_ids?.length || 0) > 1" class="text-sm text-amber-700 dark:text-amber-300">{{ t('connectHub.multiGroup') }}</p>
-          <template v-if="selectedClient === 'ccswitch'">
-            <p class="text-sm leading-6 text-gray-600 dark:text-gray-400">{{ t('connectHub.importConsent') }}</p>
-            <button type="button" class="btn btn-primary min-h-11" data-testid="connect-import" @click="importKey">{{ t('connectHub.import') }}</button>
+          <template v-if="isCcSwitchConnectClient(selectedClient)">
+            <p class="text-sm leading-6 text-gray-600 dark:text-gray-400">{{ t(selectedClient === 'codebuddy' ? 'connectHub.codeBuddyConsent' : 'connectHub.importConsent') }}</p>
+            <button type="button" class="btn btn-primary min-h-11" data-testid="connect-import" @click="importKey">{{ t(selectedClient === 'codebuddy' ? 'connectHub.codeBuddyConfigure' : 'connectHub.import') }}</button>
           </template>
-          <button type="button" class="btn btn-secondary min-h-11" data-testid="connect-manual" @click="openManual">{{ t('connectHub.manual') }}</button>
+          <button v-if="!initialCcSwitchApp" type="button" class="btn btn-secondary min-h-11" data-testid="connect-manual" @click="openManual">{{ t('connectHub.manual') }}</button>
         </template>
         <p v-else class="text-sm text-gray-600 dark:text-gray-400">{{ t('connectHub.selectHint') }}</p>
         <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('connectHub.secretHint') }}</p>
@@ -82,9 +82,9 @@
       <UseKeyModal v-if="showManual && selectedKey && canConfigure" :show="showManual"
         :api-key="selectedKey.key" :base-url="settings?.api_base_url || origin" :site-name="settings?.site_name"
         :platform="selectedKey.group?.platform || null" :allow-messages-dispatch="selectedKey.group?.allow_messages_dispatch || false"
-        :initial-client="selectedClient === 'ccswitch' ? undefined : selectedClient" @close="showManual = false" />
+        :initial-client="isCcSwitchConnectClient(selectedClient) ? undefined : selectedClient" @close="showManual = false" />
       <CcSwitchImportModal v-if="showCcSwitch && selectedKey && canConfigure" :show="showCcSwitch"
-        :api-key="selectedKey" :public-settings="settings" @close="showCcSwitch = false" />
+        :api-key="selectedKey" :public-settings="settings" :initial-app="initialCcSwitchApp" @close="showCcSwitch = false" />
     </div>
   </AppLayout>
 </template>
@@ -104,7 +104,7 @@ import { useAuthStore } from '@/stores/auth'
 import { keysAPI } from '@/api/keys'
 import { authAPI } from '@/api/auth'
 import type { ApiKey } from '@/types'
-import { CONNECT_CLIENTS, isConnectKeyUsable, supportsConnectClient, type ConnectClient } from '@/data/connectHub'
+import { CONNECT_CLIENTS, isCcSwitchConnectClient, isConnectKeyUsable, supportsConnectClient, type ConnectClient } from '@/data/connectHub'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -113,11 +113,12 @@ const origin = window.location.origin
 const keys = ref<ApiKey[]>([])
 const settings = ref<Awaited<ReturnType<typeof authAPI.getPublicSettings>> | null>(null)
 const selectedClient = ref<ConnectClient>('claude')
-const clientCards = computed(() => CONNECT_CLIENTS.filter(client => client !== 'ccswitch' || (settings.value && !settings.value.hide_ccs_import_button)).map(id => ({ id, name: t(`connectHub.clients.${id}`), summary: t(`connectHub.clientHints.${id}`) })))
+const clientCards = computed(() => CONNECT_CLIENTS.filter(client => !isCcSwitchConnectClient(client) || (settings.value && !settings.value.hide_ccs_import_button)).map(id => ({ id, name: t(`connectHub.clients.${id}`), summary: t(`connectHub.clientHints.${id}`) })))
+const initialCcSwitchApp = computed(() => selectedClient.value !== 'ccswitch' && isCcSwitchConnectClient(selectedClient.value) ? selectedClient.value : undefined)
 const guide = computed(() => CONNECT_GUIDES[selectedClient.value])
 const selectedKeyId = ref<number | null>(null)
 const selectedKey = computed(() => keys.value.find(key => key.id === selectedKeyId.value))
-const canConfigure = computed(() => !loading.value && !error.value && !!settings.value && (selectedClient.value !== 'ccswitch' || !settings.value.hide_ccs_import_button) && !!selectedKey.value && isConnectKeyUsable(selectedKey.value) && supportsConnectClient(selectedKey.value, selectedClient.value))
+const canConfigure = computed(() => !loading.value && !error.value && !!settings.value && (!isCcSwitchConnectClient(selectedClient.value) || !settings.value.hide_ccs_import_button) && !!selectedKey.value && isConnectKeyUsable(selectedKey.value) && supportsConnectClient(selectedKey.value, selectedClient.value))
 const showManual = ref(false)
 const showCcSwitch = ref(false)
 const search = ref('')
@@ -150,13 +151,16 @@ async function loadKeys() {
     const preferred = returnKeyId ? await keysAPI.getById(returnKeyId) : null
     if (request !== sequence) return
     settings.value = publicSettings
-    if (publicSettings.hide_ccs_import_button && selectedClient.value === 'ccswitch') selectedClient.value = 'claude'
+    if (publicSettings.hide_ccs_import_button && isCcSwitchConnectClient(selectedClient.value)) selectedClient.value = 'claude'
     keys.value = preferred && !result.items.some(key => key.id === preferred.id) ? [preferred, ...result.items] : result.items
     total.value = result.total
     if (preferred) {
       selectedKeyId.value = preferred.id
       if (!supportsConnectClient(preferred, selectedClient.value)) {
-        selectedClient.value = CONNECT_CLIENTS.find(client => supportsConnectClient(preferred, client)) || 'claude'
+        // Returning from Key creation should still prefer the original native
+        // setup; adding import-only cards must not replace the Codex default.
+        selectedClient.value = CONNECT_CLIENTS.find(client => !isCcSwitchConnectClient(client) && supportsConnectClient(preferred, client))
+          || CONNECT_CLIENTS.find(client => supportsConnectClient(preferred, client)) || 'claude'
       }
     }
     preferredKeyId = null
@@ -198,11 +202,11 @@ watch(() => auth.user?.id, (_userId, previousUserId) => {
 onUnmounted(() => { sequence++; controller?.abort(); keys.value = []; settings.value = null })
 
 function openManual() {
-  if (canConfigure.value && selectedKey.value && isConnectKeyUsable(selectedKey.value)) showManual.value = true
+  if (!initialCcSwitchApp.value && canConfigure.value && selectedKey.value && isConnectKeyUsable(selectedKey.value)) showManual.value = true
 }
 function importKey() {
   const key = selectedKey.value
-  if (!canConfigure.value || !key || !isConnectKeyUsable(key) || selectedClient.value !== 'ccswitch') return
+  if (!canConfigure.value || !key || !isConnectKeyUsable(key) || !isCcSwitchConnectClient(selectedClient.value)) return
   showCcSwitch.value = true
 }
 </script>

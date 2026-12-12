@@ -8,7 +8,9 @@ export const ANTHROPIC_CC_SWITCH_MODEL = 'claude-opus-4-8'
 export const DEEPSEEK_CC_SWITCH_MODEL = 'deepseek-chat'
 export const CC_SWITCH_PROVIDER_API_BASE_URL = 'https://wanwuplus.com'
 
-export type CcSwitchApp = 'claude' | 'codex' | 'gemini' | 'grokbuild' | 'opencode' | 'dsh' | 'agy'
+// CodeBuddy uses a manual models.json export; its provider deep link is not
+// supported by CC Switch v4.0.52. Never emit app=codebuddy as a provider link.
+export type CcSwitchApp = 'claude' | 'claude-desktop' | 'codex' | 'gemini' | 'grokbuild' | 'opencode' | 'dsh' | 'agy' | 'workbuddy' | 'codebuddy' | 'zcode'
 
 export interface CcSwitchImportDeeplinkInput {
   homepage: string
@@ -21,6 +23,7 @@ export interface CcSwitchImportDeeplinkInput {
   haikuModel?: string
   sonnetModel?: string
   opusModel?: string
+  fableModel?: string
   contextWindow?: number
   maxOutputTokens?: number
 }
@@ -32,7 +35,7 @@ export interface CcSwitchImportDeeplinkInput {
  */
 export const CC_SWITCH_USAGE_SCRIPT = `({
     request: {
-      url: "{{baseUrl}}".replace(/\\/+$/, "").replace(/\\/v1$/, "") + "/v1/usage",
+      url: "{{baseUrl}}".replace(/\\/+$/, "").replace(/\\/chat\\/completions$/, "").replace(/\\/v1$/, "") + "/v1/usage",
       method: "GET",
       headers: { "Authorization": "Bearer {{apiKey}}" }
     },
@@ -91,17 +94,31 @@ export function validCcSwitchModelLimits(context?: number, output?: number): boo
     && (output ?? 0) > 0 && (context ?? 0) >= (output ?? 0) * 2
 }
 
+/** Minimum versions from the tagged CC Switch release notes, not main alone. */
+export function ccSwitchMinimumVersion(input: Pick<CcSwitchImportDeeplinkInput, 'app' | 'platform' | 'model' | 'fableModel'>): string | undefined {
+  if (input.app === 'claude-desktop') return input.fableModel?.trim() ? '4.0.52' : '4.0.26'
+  if (input.app === 'dsh') return '4.0.26'
+  if (input.app !== 'agy') return undefined
+  if (input.model?.trim() && requiresAgyModelLimits(input.model)) return '4.0.50'
+  if (input.platform !== 'gemini' && input.platform !== 'antigravity') return '4.0.49'
+  return undefined
+}
+
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
-  const apiFormat = input.app === 'dsh'
+  if (input.app === 'codebuddy') throw new Error('CodeBuddy requires manual models.json configuration')
+  const apiFormat = input.app === 'claude-desktop'
+    ? input.platform === 'openai' ? 'openai_responses'
+      : input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native'
+      : !input.platform || input.platform === 'anthropic' ? 'anthropic' : 'openai_chat'
+    : input.app === 'dsh' || input.app === 'zcode'
     ? input.platform === 'anthropic' ? 'anthropic' : input.platform === 'openai' ? 'openai_responses' : 'openai_chat'
     : input.app === 'agy'
       ? input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native' : 'openai_chat'
-      : undefined
-  const endpoint = input.app === 'opencode'
-    ? withV1Endpoint(CC_SWITCH_PROVIDER_API_BASE_URL)
-    : input.app === 'dsh' && apiFormat !== 'anthropic'
-      ? withV1Endpoint(resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL))
-      : resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL)
+      : input.app === 'workbuddy' ? 'openai_chat' : undefined
+  let endpoint = resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL)
+  if (input.app === 'opencode') endpoint = withV1Endpoint(CC_SWITCH_PROVIDER_API_BASE_URL)
+  else if (input.app === 'workbuddy') endpoint = `${withV1Endpoint(endpoint)}/chat/completions`
+  else if ((input.app === 'dsh' || input.app === 'zcode') && apiFormat !== 'anthropic') endpoint = withV1Endpoint(endpoint)
   const homepage = input.homepage.trim().replace(/\/+$/, '')
   const entries: [string, string][] = [
     ['resource', 'provider'], ['app', input.app], ['name', input.providerName],
@@ -110,7 +127,8 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     ['usageScript', btoa(input.usageScript)], ['usageAutoInterval', '30']
   ]
   const model = input.model?.trim()
-  if ((input.app === 'dsh' || input.app === 'agy') && !model) {
+  if ((['dsh', 'agy', 'workbuddy', 'zcode'].includes(input.app)
+    || (input.app === 'claude-desktop' && apiFormat !== 'anthropic')) && !model) {
     throw new Error('A model is required for this CC Switch client')
   }
   if (apiFormat) entries.push(['apiFormat', apiFormat])
@@ -124,11 +142,12 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
       modelOptions: { [model]: { maxTokens: input.contextWindow, maxOutputTokens: input.maxOutputTokens } }
     } }))])
   }
-  if (input.app === 'claude') {
+  if (input.app === 'claude' || input.app === 'claude-desktop') {
     for (const [key, value] of [['haikuModel', input.haikuModel], ['sonnetModel', input.sonnetModel], ['opusModel', input.opusModel]] as const) {
       const trimmed = value?.trim()
       if (trimmed) entries.push([key, trimmed])
     }
+    if (input.app === 'claude-desktop' && input.fableModel?.trim()) entries.push(['fableModel', input.fableModel.trim()])
   }
 
   if (input.app === 'codex') {
@@ -157,6 +176,18 @@ experimental_bearer_token = "${escapeTomlBasicString(input.apiKey)}"
   }
 
   return `ccswitch://v1/import?${new URLSearchParams(entries).toString()}`
+}
+
+/** Native CodeBuddy models.json, verified against CC Switch v4.0.52 and the
+ * CodeBuddy CLI models guide. Limits and image support are not guessed. */
+export function buildCodeBuddyConfig(input: Pick<CcSwitchImportDeeplinkInput, 'platform' | 'model' | 'providerName' | 'apiKey'>): string {
+  const model = input.model?.trim()
+  if (!model) throw new Error('A model is required for CodeBuddy')
+  return JSON.stringify({ models: [{
+    id: model, name: model, vendor: input.providerName,
+    url: `${withV1Endpoint(resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL))}/chat/completions`,
+    apiKey: input.apiKey, supportsToolCall: true
+  }] }, null, 2)
 }
 
 export function ccSwitchModelsUrls(baseUrl: string, currentOrigin: string, platform?: GroupPlatform | null): string[] {
