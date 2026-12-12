@@ -54,6 +54,11 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 		if c.IsAborted() {
 			return
 		}
+		var modBlocked *accountModerationBlockedError
+		if errors.As(err, &modBlocked) && h.openAI != nil {
+			h.openAI.openAISecurityAuditError(c, modBlocked.decision)
+			return
+		}
 		batchImageError(c, err)
 		return
 	}
@@ -95,6 +100,12 @@ func (h *BatchImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, req *
 		h.openAI.openAISecurityAuditError(c, decision)
 		return false
 	}
+	c.Request = c.Request.WithContext(service.WithAccountModerationHook(c.Request.Context(), func(accountID int64) error {
+		if dec := checkSelectedAccountModeration(c, accountID); dec != nil && !dec.AllowNextStage {
+			return &accountModerationBlockedError{decision: dec}
+		}
+		return nil
+	}))
 	return true
 }
 
@@ -307,9 +318,11 @@ func batchImageOwnerFromContext(c *gin.Context) (service.BatchImageOwner, bool) 
 		return service.BatchImageOwner{}, false
 	}
 	return service.BatchImageOwner{
-		UserID:   apiKey.UserID,
-		APIKeyID: apiKey.ID,
-		GroupID:  apiKey.GroupID,
+		TeamID:       apiKey.TeamID,
+		AgentPricing: apiKey.AgentPricing,
+		UserID:       apiKey.UserID,
+		APIKeyID:     apiKey.ID,
+		GroupID:      apiKey.GroupID,
 	}, true
 }
 

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,12 @@ const (
 	OpsUpstreamErrorDetailKey  = "ops_upstream_error_detail"
 	OpsUpstreamErrorsKey       = "ops_upstream_errors"
 	OpsUpstreamModelKey        = "ops_upstream_model"
+
+	// OpsUpstreamEndpointKey 保存最近一次真实出站尝试的端点路径。由各实际
+	// forwarder 在发送前写入；GetUpstreamEndpoint（handler）优先消费它，
+	// 使失败日志报告真实上游路径而不是按 group/platform 推导的入站路径
+	// （例如 composite 组 inbound=/v1/chat/completions 实际打到 /v1/messages）。
+	OpsUpstreamEndpointKey = "ops_upstream_endpoint"
 
 	// Optional stage latencies (milliseconds) for troubleshooting and alerting.
 	OpsRequestDurationMsKey  = "ops_request_duration_ms"
@@ -108,6 +115,54 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamModelKey, "")
+}
+
+// SetOpsUpstreamEndpoint records the endpoint path of the current outbound
+// attempt. Call it immediately before the request is dispatched so that error
+// paths (404/500, transport failures) still report the real upstream target.
+// Only the URL path is stored — never query strings, userinfo or credentials.
+func SetOpsUpstreamEndpoint(c *gin.Context, endpoint string) {
+	if c == nil {
+		return
+	}
+	if endpoint = strings.TrimSpace(endpoint); endpoint != "" {
+		c.Set(OpsUpstreamEndpointKey, endpoint)
+	}
+}
+
+// GetOpsUpstreamEndpoint returns the endpoint recorded by the latest outbound
+// attempt in this request, or "" when no attempt was recorded.
+func GetOpsUpstreamEndpoint(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	value, exists := c.Get(OpsUpstreamEndpointKey)
+	if !exists {
+		return ""
+	}
+	endpoint, _ := value.(string)
+	return strings.TrimSpace(endpoint)
+}
+
+// ClearOpsUpstreamEndpoint invalidates attempt-scoped endpoint attribution
+// before a newly selected account starts its forward attempt.
+func ClearOpsUpstreamEndpoint(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(OpsUpstreamEndpointKey, "")
+}
+
+// SetOpsUpstreamRequestTarget snapshots the actual outbound request target and
+// the final mapped model immediately before dispatch. It is called by real
+// forwarders once the http.Request is built; a request that later fails still
+// keeps the metadata for ops error attribution.
+func SetOpsUpstreamRequestTarget(c *gin.Context, req *http.Request, model string) {
+	if c == nil || req == nil || req.URL == nil {
+		return
+	}
+	SetOpsUpstreamEndpoint(c, req.URL.Path)
+	SetOpsUpstreamModel(c, model)
 }
 
 func MarkOpsClientBusinessLimited(c *gin.Context, reason string) {
@@ -480,12 +535,13 @@ func setOpsUpstreamError(c *gin.Context, upstreamStatusCode int, upstreamMessage
 
 const openAI400HistoryDiagnosticKey = "openai_400_history_diagnostic"
 
-// Only fixed decisions and booleans reach the existing Ops event JSON.
+// Only fixed decisions, subreasons and booleans reach the existing Ops event JSON.
 // Applied means a replacement was prepared, not that upstream received it.
 type OpenAI400HistoryDiagnostic struct {
-	Applied  bool   `json:"applied"`
-	After409 bool   `json:"after_409"`
-	Decision string `json:"decision"`
+	Applied   bool   `json:"applied"`
+	After409  bool   `json:"after_409"`
+	Decision  string `json:"decision"`
+	Subreason string `json:"subreason,omitempty"`
 }
 
 func sanitizeOpenAI400HistoryDiagnostic(d *OpenAI400HistoryDiagnostic) *OpenAI400HistoryDiagnostic {
@@ -497,6 +553,20 @@ func sanitizeOpenAI400HistoryDiagnostic(d *OpenAI400HistoryDiagnostic) *OpenAI40
 		"delivery_unconfirmed", "history_integrity", "ownership_unavailable", "no_eligible_history",
 		"same_account_retry_scheduled":
 		copy := *d
+		if copy.Decision != "no_eligible_history" {
+			copy.Subreason = ""
+		} else {
+			switch copy.Subreason {
+			case "invalid_json", "provider_pointer", "input_not_array", "provider_reference", "provider_compaction",
+				"current_task_missing", "current_task_unreadable", "ciphertext_not_string",
+				"current_reasoning_ciphertext", "current_agent_ciphertext", "current_other_ciphertext",
+				"ciphertext_item_unsupported", "reasoning_field_unsupported", "reasoning_content_unsupported",
+				"reasoning_part_unsupported", "agent_content_unsupported", "current_part_ciphertext",
+				"no_ciphertext_converted", "serialization_failed":
+			default:
+				copy.Subreason = ""
+			}
+		}
 		return &copy
 	default:
 		return nil

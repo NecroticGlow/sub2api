@@ -36,6 +36,7 @@
       <GatewayModelSettings v-if="editingAccount.type === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
         :sync-credentials="gatewaySyncCredentials" />
       <QwenPlatformNotice v-if="editingAccount?.platform === 'qwen'" :user-id="authStore.user?.id" />
+      <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
       <div v-if="supportsDomesticRouteProbe" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
         <div class="flex items-center gap-2">
           <label class="flex items-center gap-2 text-sm">
@@ -118,7 +119,8 @@
 
       <!-- API Key fields (only for apikey type) -->
       <div v-if="editingAccount.type === 'apikey'" class="space-y-4">
-        <div v-if="!isCNApiKeyAccount || editApiProtocol !== 'adaptive'">
+        <GeminiUpstreamProtocolSettings v-if="editingAccount.platform === 'gemini'" v-model="geminiUpstreamProtocol" v-model:urls="geminiUpstreamURLs" :user-id="authStore.user?.id" />
+        <div v-if="(!isCNApiKeyAccount || editApiProtocol !== 'adaptive') && !(editingAccount.platform === 'gemini' && geminiUpstreamProtocol === 'adaptive')">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="editBaseUrl"
@@ -152,7 +154,7 @@
             @select="onCnPresetSelect"
           />
         </div>
-        <div v-else>
+        <div v-else-if="editingAccount.platform !== 'gemini'">
           <label class="input-label">{{ t('admin.accounts.cnProviders.apiProtocol.endpoints') }}</label>
           <div class="mt-2 space-y-3">
             <div v-for="item in editAdaptiveProtocolOptions" :key="item.value">
@@ -237,6 +239,19 @@
               {{ providerModeLabel(mode, t) }}
             </button>
           </div>
+        </div>
+        <!-- Ollama Cloud credits 模式的月度信用额度（USD）：额度分母 -->
+        <div v-if="isOllamaCreditsAccount" data-testid="edit-ollama-monthly-credit">
+          <label class="input-label">{{ t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsd') }}</label>
+          <input
+            v-model="editOllamaMonthlyCreditUsd"
+            type="number"
+            min="0"
+            step="any"
+            class="input"
+            :placeholder="t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdPlaceholder')"
+            data-testid="edit-ollama-monthly-credit-usd"
+          />
         </div>
         <!-- Account Mode Selection (CN providers) -->
         <div v-if="isCNApiKeyAccount && isCNProviderPlatform(editingAccount.platform)">
@@ -664,6 +679,7 @@
               }}
             </p>
           </div>
+          <PoolErrorGuardFields v-if="poolModeEnabled" v-model="poolErrorGuard" :user-id="authStore.user?.id" />
           <div v-if="poolModeEnabled" class="mt-3">
             <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
             <input
@@ -680,7 +696,7 @@
 
         <!-- Gemini 显式缓存上游开关：仅自定义地址的 Gemini API Key 账号 -->
         <div
-          v-if="editingAccount.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl)"
+          v-if="editingAccount.platform === 'gemini' && geminiUpstreamProtocol === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl)"
           class="border-t border-gray-200 pt-4 dark:border-dark-600"
           data-testid="explicit-cache-upstream-section"
         >
@@ -836,6 +852,29 @@
             data-testid="grok-skip-forbidden-pause-toggle"
             :aria-label="t('admin.accounts.grokSkipForbiddenPause.title')"
             aria-describedby="grok-skip-forbidden-pause-hint"
+          />
+        </div>
+      </div>
+
+      <div
+        v-if="editingAccount.platform === 'grok'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">
+              {{ t('admin.accounts.grokSkipServerErrorPause.title') }}
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.grokSkipServerErrorPause" :user-id="authStore.user?.id" />
+            </label>
+            <p id="grok-skip-server-error-pause-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.grokSkipServerErrorPause.hint') }}
+            </p>
+          </div>
+          <Toggle
+            v-model="grokSkipServerErrorPause"
+            data-testid="grok-skip-server-error-pause-toggle"
+            :aria-label="t('admin.accounts.grokSkipServerErrorPause.title')"
+            aria-describedby="grok-skip-server-error-pause-hint"
           />
         </div>
       </div>
@@ -1657,6 +1696,7 @@
               }}
             </p>
           </div>
+
           <div v-if="poolModeEnabled" class="mt-3">
             <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
             <input
@@ -2049,7 +2089,7 @@
       >
         <div class="mb-3 flex items-center justify-between">
           <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.accountSchedulingThresholdOverride') }}</label>
+            <label class="input-label mb-0">{{ t('admin.accounts.accountSchedulingThresholdOverride') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountSchedulingThresholds" :user-id="authStore.user?.id" /></label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.accountSchedulingThresholdOverrideHint') }}
             </p>
@@ -2125,6 +2165,8 @@
         :type="editingAccount.type"
       />
 
+      <UpstreamCostGuardCard v-if="show && (editingAccount.type === 'apikey' || editingAccount.type === 'gateway')" :account-id="editingAccount.id" :user-id="authStore.user?.id" />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -2190,6 +2232,13 @@
             />
           </div>
         </div>
+        <div class="col-span-full rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="model-auto-sync-setting">
+          <div class="flex items-center justify-between gap-2">
+            <span>{{ t('admin.accounts.modelWhitelistAutoSync') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelWhitelistAutoSync" :user-id="authStore.user?.id" /></span>
+            <Toggle v-model="modelWhitelistAutoSync" data-testid="model-auto-sync-toggle" :aria-label="t('admin.accounts.modelWhitelistAutoSync')" />
+          </div>
+          <p class="input-hint">{{ t('admin.accounts.modelWhitelistAutoSyncHint') }}</p>
+        </div>
         <div>
           <div class="mb-2 flex items-center justify-between gap-1">
             <label class="input-label mb-0" for="account-cost-multiplier">{{ t('admin.accounts.costMultiplier') }}</label>
@@ -2237,19 +2286,26 @@
           />
           <p class="input-hint">{{ t('admin.accounts.groupBillingRateMultiplierHint') }}</p>
         </div>
+        <div v-if="editingAccount?.platform === 'openai' && editingAccount?.type === 'oauth'" data-testid="account-rpm-setting">
+          <div class="flex items-center gap-2">
+            <label for="edit-account-rpm-limit" class="input-label">{{ t('admin.accounts.quotaControl.rpmLimit.label') }}</label>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountRPMDefault" :user-id="authStore.user?.id" />
+          </div>
+          <input
+            id="edit-account-rpm-limit"
+            v-model.number="baseRpm"
+            type="number"
+            min="0"
+            max="10000"
+            step="1"
+            class="input"
+            data-testid="account-rpm-limit"
+            placeholder="0"
+          />
+          <p class="input-hint">{{ t('admin.accounts.quotaControl.rpmLimit.editOpenaiHint') }}</p>
+        </div>
       </div>
       <ProbePenaltySettings v-if="editingAccount?.platform === 'anthropic'" v-model:enabled="probePenaltyEnabled" v-model:minimum="probePenaltyMinimum" />
-      <!-- OpenAI OAuth RPM limit -->
-      <div
-        v-if="editingAccount?.platform === 'openai' && editingAccount?.type === 'oauth'"
-        class="border-t border-gray-200 pt-4 dark:border-dark-600"
-      >
-        <AccountRpmSettings
-          v-model:enabled="rpmLimitEnabled"
-          v-model:base-rpm="baseRpm"
-          strict
-        />
-      </div>
 
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label" for="edit-rate-limit-429-retry-count">
@@ -3234,6 +3290,38 @@
         </div>
       </div>
 
+      <div
+        v-if="editingAccount?.platform === 'openai' && (editingAccount?.type === 'oauth' || editingAccount?.type === 'setup-token')"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.codexRequestCompression" :user-id="authStore.user?.id" /></label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.codexRequestCompressionDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="edit-codex-request-compression-toggle"
+            :aria-checked="codexRequestCompressionEnabled"
+            @click="codexRequestCompressionEnabled = !codexRequestCompressionEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              codexRequestCompressionEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                codexRequestCompressionEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="editingAccount?.platform === 'openai' && editingAccount?.type === 'oauth'"
@@ -3843,22 +3931,15 @@
               {{ t('admin.accounts.mixedScheduling') }}
             </span>
           </label>
-          <div class="group relative">
-            <span
-              class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
-            >
-              ?
-            </span>
-            <!-- Tooltip（向下显示避免被弹窗裁剪） -->
-            <div
-              class="pointer-events-none absolute left-0 top-full z-[100] mt-1.5 w-72 rounded bg-gray-900 px-3 py-2 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
-            >
-              {{ t('admin.accounts.mixedSchedulingTooltip') }}
-              <div
-                class="absolute bottom-full left-3 border-4 border-transparent border-b-gray-900 dark:border-b-gray-700"
-              ></div>
-            </div>
-          </div>
+          <HelpTooltip :content="t('admin.accounts.mixedSchedulingTooltip')" width-class="w-72">
+            <template #trigger>
+              <span
+                class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
+              >
+                ?
+              </span>
+            </template>
+          </HelpTooltip>
         </div>
         <div v-if="editingAccount?.platform === 'antigravity'" class="mt-3 flex items-center gap-2">
           <label class="flex cursor-pointer items-center gap-2">
@@ -3871,21 +3952,15 @@
               {{ t('admin.accounts.allowOverages') }}
             </span>
           </label>
-          <div class="group relative">
-            <span
-              class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
-            >
-              ?
-            </span>
-            <div
-              class="pointer-events-none absolute left-0 top-full z-[100] mt-1.5 w-72 rounded bg-gray-900 px-3 py-2 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
-            >
-              {{ t('admin.accounts.allowOveragesTooltip') }}
-              <div
-                class="absolute bottom-full left-3 border-4 border-transparent border-b-gray-900 dark:border-b-gray-700"
-              ></div>
-            </div>
-          </div>
+          <HelpTooltip :content="t('admin.accounts.allowOveragesTooltip')" width-class="w-72">
+            <template #trigger>
+              <span
+                class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
+              >
+                ?
+              </span>
+            </template>
+          </HelpTooltip>
         </div>
       </div>
 
@@ -3959,8 +4034,13 @@
 </template>
 
 <script setup lang="ts">
+import GeminiUpstreamProtocolSettings from './GeminiUpstreamProtocolSettings.vue'
+import { applyGeminiUpstreamProtocol, emptyGeminiProtocolURLs, readGeminiUpstreamProtocol, type GeminiUpstreamProtocol } from '@/utils/geminiUpstreamProtocol'
+
+import UpstreamCostGuardCard from './UpstreamCostGuardCard.vue'
 import { listPlatforms, platformDisplayName } from '@/constants/platformCatalog'
 import { platformAccountDraft } from './accountPlatformChange'
+import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
 import QwenCacheSettings from './QwenCacheSettings.vue'
 import { applyQwenCacheSettings } from './qwenCacheSettings'
@@ -3988,6 +4068,7 @@ import OpenAIProxySettings from '@/components/account/OpenAIProxySettings.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 
 import { adminAPI } from '@/api/admin'
+import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import { useAccountAutoBPS } from '@/composables/useAccountAutoBPS'
 import type {
@@ -4016,6 +4097,8 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import PoolErrorGuardFields from './PoolErrorGuardFields.vue'
+import { readPoolErrorGuard, validPoolErrorGuard, applyPoolErrorGuard } from '@/utils/poolErrorGuard'
 import AccountRpmSettings from '@/components/account/AccountRpmSettings.vue'
 import { applyAccountRPMSettings } from '@/components/account/accountRpm'
 import Icon from '@/components/icons/Icon.vue'
@@ -4053,8 +4136,10 @@ import {
   cloneOpenCodeGoProtocolRules,
   clinePassUsageEnabled,
   defaultOpenCodeProtocolRules,
+  defaultProviderApiProtocol,
   defaultProviderProtocolRules,
   isMultiProtocolApiKeyPlatform,
+  parseOllamaMonthlyCreditUsd,
   parseOpenCodeGoProtocolRules,
   providerAccountModes,
   providerModeLabel,
@@ -4337,6 +4422,8 @@ interface TempUnschedRuleForm {
 
 // State
 const submitting = ref(false)
+const geminiUpstreamProtocol = ref<GeminiUpstreamProtocol>('gemini')
+const geminiUpstreamURLs = ref(emptyGeminiProtocolURLs())
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
 const prismBrowserEnabled = ref(false)
@@ -4358,6 +4445,11 @@ const isGenericMultiProtocolAccount = computed(
     editingAccount.value?.platform !== 'opencode_go'
 )
 const genericAccountModes = computed(() => providerAccountModes(editingAccount.value?.platform ?? ''))
+// Ollama Cloud credits 模式的月度信用额度（USD）输入；仅 credits 模式写入凭据。
+const editOllamaMonthlyCreditUsd = ref('60')
+const isOllamaCreditsAccount = computed(
+  () => isGenericMultiProtocolAccount.value && editingAccount.value?.platform === 'ollama_cloud' && editAccountMode.value === 'ollama_credits'
+)
 // CnBaseUrlPresets 的 platform prop 是平台字面量联合类型，模板里不能写
 // `as` 断言（其中的 `|` 会被 eslint 误判为 Vue2 filter 语法），经此 computed 传递。
 const cnPresetPlatform = computed<CnProviderPlatform>(() => {
@@ -4441,7 +4533,11 @@ watch(editApiProtocol, (protocol, previousProtocol) => {
       defaultCNBaseUrl(editingAccount.value!.platform, currentOpenCodeOrCNMode(), protocol)
     return
   }
-  editBaseUrl.value = defaultCNBaseUrl(editingAccount.value!.platform, currentOpenCodeOrCNMode(), protocol)
+  const previousDefault = defaultCNBaseUrl(editingAccount.value!.platform, currentOpenCodeOrCNMode(), previousProtocol)
+  const nextDefault = defaultCNBaseUrl(editingAccount.value!.platform, currentOpenCodeOrCNMode(), protocol)
+  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim() === previousDefault) {
+    editBaseUrl.value = nextDefault
+  }
 })
 watch(editAccountMode, (mode, previousMode) => {
   if (!isCNApiKeyAccount.value || syncingForm.value) return
@@ -4471,7 +4567,11 @@ watch(editAccountMode, (mode, previousMode) => {
     editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
     return
   }
-  editBaseUrl.value = defaultCNBaseUrl(editingAccount.value!.platform, mode, editApiProtocol.value)
+  const previousDefault = defaultCNBaseUrl(editingAccount.value!.platform, previousMode, editApiProtocol.value)
+  const nextDefault = defaultCNBaseUrl(editingAccount.value!.platform, mode, editApiProtocol.value)
+  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim() === previousDefault) {
+    editBaseUrl.value = nextDefault
+  }
 })
 watch(editOpenCodeAccountMode, (mode, previousMode) => {
   if (!isCNApiKeyAccount.value || editingAccount.value?.platform !== 'opencode_go' || syncingForm.value) return
@@ -4533,8 +4633,10 @@ const DEFAULT_RATE_LIMIT_429_RETRY_COUNT = 5
 const MAX_RATE_LIMIT_429_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
 const GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY = 'grok_skip_forbidden_pause'
+const GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY = 'grok_skip_server_error_pause'
 const GROK_CLIENT_TOOL_CACHE_EXTRA_KEY = 'grok_client_tool_cache_enabled'
 const poolModeEnabled = ref(false)
+const poolErrorGuard = ref(readPoolErrorGuard())
 const explicitCacheUpstreamEnabled = ref(false)
 const explicitCacheUpstreamMaxTTL = ref<string | number>('')
 const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
@@ -4593,6 +4695,7 @@ const headerOverrideCapable = computed(
 const grokOAuthCustomBaseUrlEnabled = ref(false)
 const grokOAuthBaseUrl = ref('')
 const grokSkipForbiddenPause = ref(false)
+const grokSkipServerErrorPause = ref(false)
 const grokDiagnostics = ref<GrokModelDiagnostics | null>(null)
 const diagnosticsLoading = ref(false)
 const diagnosticsRefreshFailed = ref(false)
@@ -4818,8 +4921,8 @@ const tempUnschedEnabled = ref(false)
 const accountSchedulingThresholdOverrideEnabled = ref(false)
 const accountSchedulingThresholdOverrideValue = ref(100)
 const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'account_scheduling_threshold'
-const supportsAccountSchedulingThresholdOverride = computed(() =>
-  supportsAccountSchedulingThresholdOverridePlatform(editingAccount.value?.platform)
+const supportsAccountSchedulingThresholdOverride = computed(
+  () => supportsAccountSchedulingThresholdOverridePlatform(editingAccount.value?.platform) && !isOllamaCreditsAccount.value
 )
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-model-mapping')
@@ -4932,6 +5035,7 @@ const codexCLIOnlyAppServerEnabled = ref(false)
 type CodexFingerprintMode = 'off' | 'account_device' | 'device' | 'session' | 'full'
 const codexQuotaOverdraftEnabled = ref(true)
 const codexFingerprintMode = ref<CodexFingerprintMode>('account_device')
+const codexRequestCompressionEnabled = ref(false)
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
@@ -5306,6 +5410,7 @@ function readImagePrices(extra: Record<string, unknown> | undefined | null) {
 const imagePurchasePrices = ref(readImagePrices(undefined))
 const costMultiplier = ref(DEFAULT_ACCOUNT_COST_MULTIPLIER)
 const costMultiplierAutoSync = ref(true)
+const modelWhitelistAutoSync = ref(true)
 
 const form = reactive({
   name: '',
@@ -5471,6 +5576,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   probePenaltyMinimum.value = penalty?.minimum_charge ?? 0.001
   imagePurchasePrices.value = readImagePrices(newAccount.extra)
   costMultiplier.value = readAccountCostMultiplier(newAccount.extra)
+  modelWhitelistAutoSync.value = newAccount.extra?.model_whitelist_auto_sync == null || newAccount.extra.model_whitelist_auto_sync.enabled === true
   costMultiplierAutoSync.value = newAccount.extra?.cost_multiplier_auto_sync !== false
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   form.group_rate_multiplier = newAccount.group_rate_multiplier ?? 1
@@ -5483,6 +5589,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load intercept warmup requests setting (applies to all account types)
   const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
   interceptWarmupRequests.value = credentials?.intercept_warmup_requests === true
   autoPauseOnExpired.value = newAccount.auto_pause_on_expired === true
   editVertexProjectId.value = ''
@@ -5563,6 +5670,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyAppServerEnabled.value = false
   codexQuotaOverdraftEnabled.value = true
   codexFingerprintMode.value = 'account_device'
+  codexRequestCompressionEnabled.value = false
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicStripClaudeCodeIdentityEnabled.value = false
@@ -5659,6 +5767,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexCLIOnlyEnabled.value = extra?.codex_cli_only === true
       codexCLIOnlyAppServerEnabled.value =
         extra?.codex_cli_only_allow_app_server === true
+      codexRequestCompressionEnabled.value = extra?.codex_request_compression === true
     }
     if (newAccount.type === 'oauth') {
       codexQuotaOverdraftEnabled.value = extra?.codex_quota_overdraft_enabled !== false
@@ -5671,6 +5780,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
             : 'off')
     }
     const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
     const compactMappings = credentials?.compact_model_mapping as Record<string, string> | undefined
     if (compactMappings && typeof compactMappings === 'object') {
       openAICompactModelMappings.value = Object.entries(compactMappings).map(([from, to]) => ({ from, to }))
@@ -5733,6 +5843,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   // Load antigravity model mapping (Antigravity 只支持映射模式)
   if (newAccount.platform === 'antigravity') {
     const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
 
     // Antigravity 始终使用映射模式
     antigravityModelRestrictionMode.value = 'mapping'
@@ -5786,6 +5897,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   grokOAuthBaseUrl.value = ''
   grokSkipForbiddenPause.value =
     newAccount.platform === 'grok' && newAccount.extra?.[GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY] === true
+  grokSkipServerErrorPause.value =
+    newAccount.platform === 'grok' && newAccount.extra?.[GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY] === true
   const grokClientToolCacheSetting =
     newAccount.platform === 'grok' && newAccount.type === 'oauth'
       ? newAccount.extra?.[GROK_CLIENT_TOOL_CACHE_EXTRA_KEY]
@@ -5815,6 +5928,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   if (newAccount.type === 'apikey' && newAccount.credentials) {
     const credentials = newAccount.credentials as Record<string, unknown>
     editClinePassUsageEnabled.value = clinePassUsageEnabled(credentials.clinepass_usage_enabled)
+    const geminiProtocolConfig = readGeminiUpstreamProtocol(credentials)
+    geminiUpstreamProtocol.value = geminiProtocolConfig.protocol
+    geminiUpstreamURLs.value = geminiProtocolConfig.urls
     // 国产供应商：读取 account_mode 与 api_protocol 作为可编辑初始值
     // （编辑弹窗允许修正两者，用于修复早期存错默认值的账号）。
     if (isMultiProtocolApiKeyPlatform(newAccount.platform)) {
@@ -5825,6 +5941,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       } else {
         editAccountMode.value = resolveProviderAccountMode(newAccount.platform, credentials.account_mode)
       }
+      if (newAccount.platform === 'ollama_cloud') {
+        const storedCredit = Number(credentials.monthly_credit_usd)
+        editOllamaMonthlyCreditUsd.value = Number.isFinite(storedCredit) && storedCredit > 0 ? String(storedCredit) : '60'
+      }
       const storedProtocol = credentials.api_protocol
       editApiProtocol.value =
         storedProtocol === 'adaptive' ||
@@ -5832,7 +5952,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         storedProtocol === 'anthropic' ||
         storedProtocol === 'responses'
           ? storedProtocol
-          : 'chat_completions'
+          : defaultProviderApiProtocol(newAccount.platform)
       if (!cnSupportsNativeResponses(newAccount.platform, currentOpenCodeOrCNMode()) && editApiProtocol.value === 'responses') {
         editApiProtocol.value = 'chat_completions'
       }
@@ -5896,6 +6016,20 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
+    if (
+      newAccount.platform === 'ollama_cloud' &&
+      allowedModels.value.length === 0 &&
+      modelMappings.value.length === 0 &&
+      Array.isArray((newAccount.extra as Record<string, unknown> | undefined)?.allowed_models)
+    ) {
+      const extraAllowed = ((newAccount.extra as Record<string, unknown>).allowed_models as unknown[])
+        .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        .map((item) => item.trim())
+      if (extraAllowed.length > 0) {
+        allowedModels.value = Array.from(new Set(extraAllowed))
+        modelRestrictionMode.value = 'whitelist'
+      }
+    }
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -6093,12 +6227,13 @@ const syncAntigravityUpstreamModels = async () => {
   const account = editingAccount.value
   if (!account?.id || isSyncingAntigravityUpstream.value) return
   const syncVersion = antigravityUpstreamSyncVersion
+  const draftSnapshot = JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])
   const isCurrentSync = () => syncVersion === antigravityUpstreamSyncVersion && props.show && editingAccount.value === account
 
   isSyncingAntigravityUpstream.value = true
   try {
     const result = await adminAPI.accounts.syncUpstreamModels(account.id)
-    if (!isCurrentSync()) return
+    if (!isCurrentSync() || draftSnapshot !== JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])) return
     if (result.discovery_source !== 'upstream') {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsUnverified'))
       return
@@ -6301,7 +6436,10 @@ const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
 
 
 function supportsAccountSchedulingThresholdOverridePlatform(platform: Account['platform'] | undefined) {
-  return platform === 'openai' || platform === 'anthropic' || platform === 'grok'
+  // 与后端 AllowedSchedulingThresholdPlatforms 共用同一清单（系统设置页也用这份），
+  // 避免前端入口与后端白名单再次漂移。
+  if (!platform) return false
+  return (SCHEDULING_THRESHOLD_PLATFORMS as readonly string[]).includes(platform)
 }
 
 function normalizeAccountSchedulingThresholdOverride(value: unknown): number | null {
@@ -6350,6 +6488,14 @@ const applyAccountSchedulingThresholdOverridePatch = (
   const current = normalizeAccountSchedulingThresholdOverride(
     currentCredentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
   )
+  if (isOllamaCreditsAccount.value) {
+    if (current !== null) {
+      credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
+    } else {
+      delete credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
+    }
+    return
+  }
   if (!accountSchedulingThresholdOverrideEnabled.value) {
     if (current !== null) {
       credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
@@ -6411,10 +6557,9 @@ function loadQuotaControlSettings(account: Account) {
 
   // OpenAI OAuth only uses the shared RPM fields; Anthropic uses the full quota controls below.
   if (account.platform === 'openai' && account.type === 'oauth') {
-    if (account.base_rpm != null && account.base_rpm > 0) {
-      rpmLimitEnabled.value = true
-      baseRpm.value = account.base_rpm
-    }
+    // Preserve explicit zero (disabled), including when the DTO omits base_rpm.
+    const savedRPM = account.extra?.base_rpm ?? account.base_rpm
+    baseRpm.value = savedRPM == null ? 0 : Number(savedRPM)
     return
   }
 
@@ -6720,6 +6865,10 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (poolModeEnabled.value && !validPoolErrorGuard(poolErrorGuard.value)) {
+    appStore.showError(t('admin.accounts.poolErrorGuard.invalid'))
+    return
+  }
   if (bpsDefaults.loading.value) return
   if (!editingAccount.value) return
   if (openaiProxySupported.value &&
@@ -6728,6 +6877,14 @@ const handleSubmit = async () => {
     return
   }
   const accountID = editingAccount.value.id
+  if (editingAccount.value.platform === 'openai' && editingAccount.value.type === 'oauth') {
+    const rpm = baseRpm.value == null || String(baseRpm.value).trim() === '' ? 0 : Number(baseRpm.value)
+    if (!Number.isInteger(rpm) || rpm < 0 || rpm > 10000) {
+      appStore.showError(t('admin.accounts.quotaControl.rpmLimit.invalidLimit'))
+      return
+    }
+    baseRpm.value = rpm
+  }
   if (editingAccount.value.platform === 'openai' && editingAccount.value.type === 'oauth' && !isSparkShadow.value && (excelBPSEnabled.value || excelBPS403RecoveryPending.value) && excelBPSAutoDisableOn403.value && excelBPSAutoRecoverOn403.value && !isValidBPSRecoveryInterval(excelBPSRecoveryIntervalMinutes.value)) {
     appStore.showError(t('admin.accounts.openai.excelBPS403RecoveryIntervalInvalid'))
     return
@@ -6757,6 +6914,14 @@ const handleSubmit = async () => {
 			return
 		}
 	}
+
+  const ollamaMonthlyCreditUsd = isOllamaCreditsAccount.value
+    ? parseOllamaMonthlyCreditUsd(editOllamaMonthlyCreditUsd.value)
+    : null
+  if (isOllamaCreditsAccount.value && ollamaMonthlyCreditUsd === null) {
+    appStore.showError(t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdInvalid'))
+    return
+  }
 
   const updatePayload: Record<string, unknown> = { ...form }
   if (platformChanged.value) updatePayload.platform = editingAccount.value.platform
@@ -6813,7 +6978,11 @@ const handleSubmit = async () => {
       // 国产供应商：模式与协议写入凭据（决定额度/余额探测与转发端点/格式）。
       if (isCNApiKeyAccount.value) {
         newCredentials.account_mode = currentOpenCodeOrCNMode()
-        if (props.account.platform === 'deepseek') newCredentials.clinepass_usage_enabled = editClinePassUsageEnabled.value
+        if (editingAccount.value.platform === 'ollama_cloud') {
+          if (ollamaMonthlyCreditUsd !== null) newCredentials.monthly_credit_usd = ollamaMonthlyCreditUsd
+          else delete newCredentials.monthly_credit_usd
+        }
+        if (editingAccount.value.platform === 'deepseek') newCredentials.clinepass_usage_enabled = editClinePassUsageEnabled.value
         newCredentials.api_protocol = editApiProtocol.value
         if (editApiProtocol.value === 'adaptive') {
           const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
@@ -6885,6 +7054,7 @@ const handleSubmit = async () => {
 
       // Add pool mode if enabled
       if (poolModeEnabled.value) {
+        applyPoolErrorGuard(newCredentials, true, poolErrorGuard.value)
         newCredentials.pool_mode = true
         newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
         const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
@@ -6894,6 +7064,7 @@ const handleSubmit = async () => {
           delete newCredentials.pool_mode_retry_status_codes
         }
       } else {
+        applyPoolErrorGuard(newCredentials, false, poolErrorGuard.value)
         delete newCredentials.pool_mode
         delete newCredentials.pool_mode_retry_count
         delete newCredentials.pool_mode_retry_status_codes
@@ -6904,6 +7075,7 @@ const handleSubmit = async () => {
         editingAccount.value.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl.value) && explicitCacheUpstreamEnabled.value,
         explicitCacheUpstreamMaxTTL.value
       )
+      if (editingAccount.value.platform === 'gemini') applyGeminiUpstreamProtocol(newCredentials, geminiUpstreamProtocol.value, geminiUpstreamURLs.value, editBaseUrl.value)
 
       // Add custom error codes if enabled
       if (customErrorCodesEnabled.value) {
@@ -7067,6 +7239,7 @@ const handleSubmit = async () => {
 
       // Pool mode
       if (poolModeEnabled.value) {
+        applyPoolErrorGuard(newCredentials, true, poolErrorGuard.value)
         newCredentials.pool_mode = true
         newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
         const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
@@ -7076,6 +7249,7 @@ const handleSubmit = async () => {
           delete newCredentials.pool_mode_retry_status_codes
         }
       } else {
+        applyPoolErrorGuard(newCredentials, false, poolErrorGuard.value)
         delete newCredentials.pool_mode
         delete newCredentials.pool_mode_retry_count
         delete newCredentials.pool_mode_retry_status_codes
@@ -7180,7 +7354,8 @@ const handleSubmit = async () => {
       updatePayload.extra = {
         ...((editingAccount.value.extra as Record<string, unknown>) || {}),
         ...((updatePayload.extra as Record<string, unknown>) || {}),
-        [GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY]: grokSkipForbiddenPause.value
+        [GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY]: grokSkipForbiddenPause.value,
+        [GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY]: grokSkipServerErrorPause.value
       }
     }
 
@@ -7370,12 +7545,13 @@ const handleSubmit = async () => {
       }
       if (editingAccount.value.type === 'oauth') {
         applyAccountRPMSettings(newExtra, {
-          enabled: rpmLimitEnabled.value,
+          enabled: baseRpm.value !== 0,
           baseRpm: baseRpm.value,
           strict: true
         })
       }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
+      const hadCodexRequestCompression = currentExtra.codex_request_compression === true
       if (editingAccount.value.type === 'oauth' && !isSparkShadow.value && excelBPSEnabled.value) {
         newExtra.openai_excel_bps = true
         newExtra.openai_excel_bps_config_mode = excelBPSMode.value
@@ -7596,6 +7772,14 @@ const handleSubmit = async () => {
         } else {
           delete newExtra.codex_cli_only_allow_app_server
         }
+        if (codexRequestCompressionEnabled.value) {
+          newExtra.codex_request_compression = true
+        } else if (hadCodexRequestCompression) {
+          // Write false explicitly so the stored value is cleared.
+          newExtra.codex_request_compression = false
+        } else {
+          delete newExtra.codex_request_compression
+        }
       }
 
       // 始终保存管理员选择；尤其 off 必须显式落键，否则全局默认会重新启用收敛。
@@ -7618,6 +7802,11 @@ const handleSubmit = async () => {
         delete newExtra.upstream_billing_probe_enabled
         delete newExtra.upstream_billing_rate_sync_enabled
         delete newExtra.upstream_billing_group_sync_enabled
+        if (editingAccount.value.platform === 'ollama_cloud' && !isOpenAIModelRestrictionDisabled.value) {
+          // 编辑弹窗统一通过 credentials.model_mapping 维护模型限制；清理历史 extra.allowed_models，
+          // 防止清空模型保存后被旧 extra.allowed_models 静默复活或绕过空清单拒绝。
+          delete newExtra.allowed_models
+        }
       }
       // Total quota
       if (editQuotaLimit.value != null && editQuotaLimit.value > 0) {
@@ -7737,6 +7926,12 @@ const handleSubmit = async () => {
       costExtra.domestic_route_auto_schedule = true
     } else {
       delete costExtra.domestic_route_auto_schedule
+    }
+    const originalModelSync = editingAccount.value.extra?.model_whitelist_auto_sync == null || editingAccount.value.extra.model_whitelist_auto_sync.enabled === true
+    if (modelWhitelistAutoSync.value !== originalModelSync || (platformChanged.value && !modelWhitelistAutoSync.value)) {
+      costExtra.model_whitelist_auto_sync = { enabled: modelWhitelistAutoSync.value }
+    } else {
+      delete costExtra.model_whitelist_auto_sync
     }
     updatePayload.extra = costExtra
 

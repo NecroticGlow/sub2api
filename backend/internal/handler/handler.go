@@ -58,9 +58,11 @@ type Handlers struct {
 	Lottery          *LotteryHandler
 	Auth             *AuthHandler
 	User             *UserHandler
+	MCPOAuth         *MCPOAuthHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler
 	UsageRecords     *UsageRecordsHandler
+	VideoTask        *VideoTaskHandler
 	Redeem           *RedeemHandler
 	Subscription     *SubscriptionHandler
 	Announcement     *AnnouncementHandler
@@ -81,6 +83,8 @@ type Handlers struct {
 	ModelPlaza       *ModelPlazaHandler
 	AsyncImage       *AsyncImageHandler
 	BatchImage       *BatchImageHandler
+	Team             *TeamHandler
+	Subsite          *SubsiteHandler
 }
 
 // BuildInfo contains build-time information

@@ -1410,19 +1410,31 @@ func (h *AccountHandler) Update(c *gin.Context) {
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
 //
-// 仅对 platform=openai && type=apikey 账号生效；其他账号无操作。
+// 仅对 platform=openai / 国产供应商 / ollama_cloud && type=apikey 账号生效；其他账号
+// 无操作（国产与 ollama_cloud 在探针内按协议直接落标，不发网络请求）。
 // 探测本身在 goroutine 中执行（会发一次 HTTP 请求到上游），不会阻塞
 // 当前请求。探测错误仅记录日志，不向上下文传播：探测失败时标记保持缺失，
 // 网关会按"现状即证据"默认走 Responses。
 func (h *AccountHandler) scheduleOpenAIResponsesProbe(account *service.Account) {
-	if account == nil || account.Type != service.AccountTypeAPIKey ||
-		(account.Platform != service.PlatformOpenAI && !account.RoutesProtocolByInbound()) {
-		return
-	}
-	if h.accountTestService == nil {
+	if account == nil || account.Type != service.AccountTypeAPIKey || h.accountTestService == nil {
 		return
 	}
 	accountID := account.ID
+	// DeepSeek 独立工具接口能力探测（/v1/tools/*、/v1/files*）：官方与第三方
+	// 中转的支持情况不同，探测结果写入 extra 供调度过滤使用。
+	if account.Platform == service.PlatformDeepseek {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("deepseek_tools_probe_panic", "account_id", accountID, "recover", r)
+				}
+			}()
+			h.accountTestService.ProbeDeepseekToolsSupport(context.Background(), accountID)
+		}()
+	}
+	if account.Platform != service.PlatformOpenAI && !account.RoutesProtocolByInbound() {
+		return
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -3025,35 +3037,31 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 		return
 	}
 
-	cacheKey := buildAccountTodayStatsBatchCacheKey(accountIDs)
-	if cached, ok := accountTodayStatsBatchCache.Get(cacheKey); ok {
-		if cached.ETag != "" {
-			c.Header("ETag", cached.ETag)
-			c.Header("Vary", "If-None-Match")
-			if ifNoneMatchMatched(c.GetHeader("If-None-Match"), cached.ETag) {
-				c.Status(http.StatusNotModified)
-				return
-			}
+	cacheKey := timezone.Today().Format(time.RFC3339) + ":" + buildAccountTodayStatsBatchCacheKey(accountIDs)
+	cached, hit := accountTodayStatsBatchCache.Get(cacheKey)
+	if !hit {
+		// The service coalesces reads while preserving each waiter's cancellation.
+		stats, err := h.accountUsageService.GetTodayStatsBatch(c.Request.Context(), accountIDs)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
 		}
+		cached = accountTodayStatsBatchCache.Set(cacheKey, gin.H{"stats": stats})
+	}
+	if hit {
 		c.Header("X-Snapshot-Cache", "hit")
-		response.Success(c, cached.Payload)
-		return
+	} else {
+		c.Header("X-Snapshot-Cache", "miss")
 	}
-
-	stats, err := h.accountUsageService.GetTodayStatsBatch(c.Request.Context(), accountIDs)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	payload := gin.H{"stats": stats}
-	cached := accountTodayStatsBatchCache.Set(cacheKey, payload)
 	if cached.ETag != "" {
 		c.Header("ETag", cached.ETag)
 		c.Header("Vary", "If-None-Match")
+		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), cached.ETag) {
+			c.Status(http.StatusNotModified)
+			return
+		}
 	}
-	c.Header("X-Snapshot-Cache", "miss")
-	response.Success(c, payload)
+	response.Success(c, cached.Payload)
 }
 
 // GetBatchUsage 批量获取多个账号的 current usage。
@@ -3318,6 +3326,19 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	// TypeSafe accounts serve only the native System One model.
 	if account.IsTypeSafe() {
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+		return
+	}
+
+	if account.IsOllamaCloud() && len(account.GetModelMapping()) == 0 {
+		allowed := account.GetOllamaCloudOutboundModels()
+		if len(allowed) == 0 {
+			allowed = service.DefaultOllamaCloudModelIDs()
+		}
+		models := make([]claude.Model, 0, len(allowed))
+		for _, id := range allowed {
+			models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+		}
+		response.Success(c, models)
 		return
 	}
 

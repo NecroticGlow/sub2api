@@ -267,24 +267,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, wrapOpenAIWSFallback("codex_ticket_unavailable", pinErr)
 	}
 	defer releaseHarvest()
-	// A bound ticket already supplied the complete Cookie pair and pinned exit.
-	// Do not acquire a second lease or overlay a gateway cookie on that bundle.
-	if anchor != nil && anchor.connID == "" && (!s.UnifiedAstraTicketsEnabled(ctx) || s.boundCodexTicketFromHeader(ctx, wsHeaders, account) == nil) {
-		if pool, ok := s.httpUpstream.(interface {
-			CodexGatewayPinWSRequest(context.Context, http.Header, string, int64, int) (string, string, func(), error)
-		}); ok {
-			route, effectiveProxy, releaseRoute, err := pool.CodexGatewayPinWSRequest(ctx, wsHeaders, proxyURL, account.ID, account.Concurrency)
-			if err != nil {
-				return nil, s.astraRouteFailover(ctx, account, err)
-			}
-			defer releaseRoute()
-			proxyURL = effectiveProxy
-			anchor.cookie = route
-			if route != "" {
-				replaceCodexWSAnchorCookie(wsHeaders, route)
-			}
-		}
-	}
 
 	if anchor != nil {
 		if anchor.connID != "" {
@@ -378,7 +360,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			}
 			return nil, &agentIdentityTaskRecoveredError{}
 		}
-		s.handleOpenAIWSDialTransientFailure(ctx, account, mappedModel, err)
 		dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(err)
 		logOpenAIWSModeInfo(
 			"acquire_fail account_id=%d account_type=%s transport=%s reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_new_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
@@ -409,7 +390,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			!c.Writer.Written() && !IsResponseCommitted(c) && turnState == "" &&
 			ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
 			OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && codexWSAnchorFromContext(ctx) == nil &&
-			openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) &&
+			s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) &&
 			errors.As(err, &dialErr) && dialErr != nil &&
 			(isOpenAIExplicitAccountCredential401(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody) ||
 				isOpenAIExplicitQuota429(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody)) {
@@ -418,6 +399,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				c, account, payloadAsJSONBytes(payload), dialErr.ResponseBody)
 			return nil, &openAIWSHandshakeAccountFailover{cause: rejection, meter: regionalMeterAttemptFrom(ctx)}
 		}
+		// The failover handler above owns account state when it returns a retry.
+		// Every other handshake still records trustworthy credential failures,
+		// including nonportable history and a client cancelled after the refusal.
+		s.handleOpenAIWSDialTransientFailure(ctx, account, mappedModel, err)
 		if errors.As(err, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
 			s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), mappedModel)
 		}
@@ -490,13 +475,21 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		handshakeTurnState != "",
 		len(handshakeTurnState),
 	)
-	if handshakeTurnState != "" {
+	publishHandshakeTurnState := func() {
+		if handshakeTurnState == "" {
+			return
+		}
 		if stateStore != nil && sessionHash != "" {
 			stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
 		}
 		if c != nil {
 			c.Header(http.CanonicalHeaderKey(openAIWSTurnStateHeader), handshakeTurnState)
 		}
+	}
+	// An accelerated POST may still receive an explicit quota refusal. Keep
+	// this attempt's state private until it actually delivers a response.
+	if !accelerateHTTPSSE || !reqStream {
+		publishHandshakeTurnState()
 	}
 
 	checkBeforeWrite := func() error {
@@ -708,6 +701,17 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
+		// Until a frame is written, the caller still owns the response format.
+		// Gin otherwise retains the SSE Content-Type when a failover or terminal
+		// error is subsequently returned as JSON.
+		defer func() {
+			if !c.Writer.Written() {
+				c.Writer.Header().Del("Content-Type")
+				c.Writer.Header().Del("Cache-Control")
+				c.Writer.Header().Del("Connection")
+				c.Writer.Header().Del("X-Accel-Buffering")
+			}
+		}()
 		f, ok := c.Writer.(http.Flusher)
 		if !ok {
 			lease.MarkBroken()
@@ -738,14 +742,25 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		pendingFlushEvents = 0
 		lastFlushAt = time.Now()
 	}
+	var frameBuf []byte
 	emitStreamMessage := func(message []byte, forceFlush bool) {
 		if clientDisconnected {
 			return
 		}
-		frame := make([]byte, 0, len(message)+8)
-		frame = append(frame, "data: "...)
+		if accelerateHTTPSSE && !wroteDownstream {
+			publishHandshakeTurnState()
+		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
+			message = stripped
+		}
+		needed := len(message) + 8
+		if cap(frameBuf) < needed {
+			frameBuf = make([]byte, 0, needed)
+		}
+		frame := append(frameBuf[:0], "data: "...)
 		frame = append(frame, message...)
 		frame = append(frame, '\n', '\n')
+		frameBuf = frame
 		n, wErr := c.Writer.Write(frame)
 		if wErr == nil && n == len(frame) {
 			wroteDownstream = true
@@ -791,10 +806,12 @@ readLoop:
 		markClientRequestCanceled()
 		var message []byte
 		var readErr error
+		messageJSONValid := false
 		readUsedDetachedContext := upstreamReadDetached
 		if len(pendingJSONDocuments) > 0 {
 			message = pendingJSONDocuments[0]
 			pendingJSONDocuments = pendingJSONDocuments[1:]
+			messageJSONValid = true
 		} else {
 			currentReadTimeout := readTimeout
 			if clientDisconnected && !clientDisconnectDrainStartedAt.IsZero() {
@@ -809,7 +826,9 @@ readLoop:
 			}
 			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
-				if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
+				if json.Valid(message) {
+					messageJSONValid = true
+				} else if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
 					logOpenAIWSModeInfo(
 						"concatenated_json_repaired account_id=%d conn_id=%s documents=%d bytes=%d",
 						account.ID,
@@ -819,11 +838,12 @@ readLoop:
 					)
 					message = documents[0]
 					pendingJSONDocuments = append(pendingJSONDocuments, documents[1:]...)
+					messageJSONValid = true
 				}
 			}
 		}
 		markClientRequestCanceled()
-		if readErr == nil && !json.Valid(message) {
+		if readErr == nil && !messageJSONValid {
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)
 			if eventType == "" {
 				eventType = "unknown"
@@ -978,15 +998,35 @@ readLoop:
 			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
 		}
 
-		// The generation frame was already sent. Quota is a terminal business
-		// error, never proof that execution did not begin. Emit one allowlisted
-		// Responses failure rather than forwarding a bare error and appending a
-		// generic terminal from the outer handler.
+		// Missing output alone never permits replay. Only an explicit quota
+		// refusal of a self-contained accelerated POST can return to the HTTP
+		// handler's existing admission, cooldown and account-switch budget.
 		if accelerateHTTPSSE && reqStream && (eventType == "error" || eventType == "response.failed") &&
 			isOpenAIExplicitStreamQuota(message) {
 			lease.MarkBroken()
-			errCode, errType, errMessage := parseOpenAIWSErrorEventFields(message)
-			s.persistOpenAIWSRateLimitSignal(openAI429LeaseObservation(ctx, lease), account, lease.HandshakeHeaders(), message, errCode, errType, errMessage, mappedModel)
+			quotaBody := openAICapacityShedRuleBody(message)
+			errCode, errType, errMessage := parseOpenAIWSErrorEventFields(quotaBody)
+			s.persistOpenAIWSRateLimitSignal(openAI429LeaseObservation(ctx, lease), account, lease.HandshakeHeaders(), quotaBody, errCode, errType, errMessage, mappedModel)
+			if !clientDisconnected && ctx.Err() == nil && !wroteDownstream &&
+				!c.Writer.Written() && !IsResponseCommitted(c) && turnState == "" && preferredConnID == "" &&
+				ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
+				OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) &&
+				codexWSAnchorFromContext(ctx) == nil && regionalMeterAttemptFrom(ctx) == nil &&
+				openAIWSStreamQuotaReplayStatus(message) && s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) {
+				// Do not publish A's buffered control frames or handshake state to
+				// B. Known usage stays attached to A; absence of usage stays unknown.
+				// The handler now owns the final wire format, including JSON if
+				// its retry budget or eligible account set is exhausted.
+				partial := partialResultWithUsage()
+				if partial != nil && partial.RequestID == "" {
+					// A local attempt identity keeps authoritative A usage distinct
+					// from B even when the provider omitted its response ID.
+					partial.RequestID = "ws_quota_" + uuid.NewString()
+				}
+				failure := s.newOpenAIWSRateLimitFailoverError(account, nil, quotaBody, "The usage limit has been reached")
+				failure.Reason = OpenAIWSSSEQuotaRejectedReason
+				return partial, failure
+			}
 			if !clientDisconnected && ctx.Err() == nil {
 				id := responseID
 				if id == "" {
@@ -1211,7 +1251,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)
 	}

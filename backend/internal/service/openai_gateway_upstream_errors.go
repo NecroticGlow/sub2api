@@ -133,12 +133,26 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		return false
 	}
 
+	// 中转型上游自身后端不可用时回裸 400（code=upstream_error，
+	// message="Upstream request failed"），不带任何诊断字段。这属于账号级
+	// 失败，换一个账号通常能成功，必须允许切换而不是直接回给客户端。
+	if isBareUpstreamRequestFailedBody(upstreamBody) {
+		return true
+	}
+
 	match := func(text string) bool {
 		lower := strings.ToLower(strings.TrimSpace(text))
 		if lower == "" {
 			return false
 		}
 		if strings.Contains(lower, "an error occurred while processing your request") {
+			return true
+		}
+		// 兼容型上游（多为中转池）在「当前账号不支持本次请求形态」时会回
+		// "The request could not be processed. Please check the request parameters."
+		// 同一份请求换一个账号往往能成功，属于账号级失败而非请求本身有错，
+		// 因此按可切换账号处理，避免被误判为不可重试而直接放弃。
+		if strings.Contains(lower, "the request could not be processed") {
 			return true
 		}
 		return strings.Contains(lower, "you can retry your request") &&
@@ -237,59 +251,19 @@ func isOpenAIRequestScopedCapacityResponse(status int, headers http.Header, body
 
 const openAIRequestScopedRetryMaxDelay = 8 * time.Second
 
+func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) bool {
+	return upstreamRetryAfter <= 0 || upstreamRetryAfter <= openAIRequestScopedRetryMaxDelay
+}
+
 func openAIRequestScopedRetryDelay(responseHeaders http.Header, responseBody []byte) time.Duration {
-	type retryAfterValue struct {
-		raw          string
-		milliseconds bool
+	delay, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	if !ok || delay <= 0 {
+		return 0
 	}
-	for _, value := range []retryAfterValue{
-		{raw: responseHeaders.Get("Retry-After")},
-		{raw: responseHeaders.Get("Retry-After-Ms"), milliseconds: true},
-		{raw: gjson.GetBytes(responseBody, "error.headers.retry-after").String()},
-		{raw: gjson.GetBytes(responseBody, "response.error.headers.retry-after").String()},
-		{raw: gjson.GetBytes(responseBody, "error.headers.retry-after-ms").String(), milliseconds: true},
-		{raw: gjson.GetBytes(responseBody, "response.error.headers.retry-after-ms").String(), milliseconds: true},
-	} {
-		raw := strings.TrimSpace(value.raw)
-		if raw == "" {
-			continue
-		}
-		var delay time.Duration
-		var ok bool
-		if value.milliseconds {
-			delay, ok = parseOpenAIRequestScopedRetryDelayMilliseconds(raw)
-		} else {
-			delay, ok = parseOpenAIRequestScopedRetryDelay(raw)
-		}
-		if !ok || delay <= 0 {
-			continue
-		}
-		if delay > openAIRequestScopedRetryMaxDelay {
-			return openAIRequestScopedRetryMaxDelay
-		}
-		return delay
+	if delay > openAIRequestScopedRetryMaxDelay {
+		return openAIRequestScopedRetryMaxDelay
 	}
-	return 0
-}
-
-func parseOpenAIRequestScopedRetryDelay(raw string) (time.Duration, bool) {
-	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
-		return time.Duration(seconds * float64(time.Second)), true
-	}
-	if resetAt, err := http.ParseTime(raw); err == nil {
-		delay := time.Until(resetAt)
-		if delay > 0 {
-			return delay, true
-		}
-	}
-	return 0, false
-}
-
-func parseOpenAIRequestScopedRetryDelayMilliseconds(raw string) (time.Duration, bool) {
-	if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
-		return time.Duration(millis * float64(time.Millisecond)), true
-	}
-	return 0, false
+	return delay
 }
 
 func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
@@ -437,12 +411,18 @@ func newOpenAIUpstreamFailoverError(
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	requestScopedCapacity := isOpenAIRequestScopedCapacityResponse(statusCode, responseHeaders, responseBody, upstreamMsg)
+	var upstreamRetryAfter time.Duration
+	if requestScopedCapacity {
+		upstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	}
+	capacitySameAccountRetry := requestScopedCapacity && openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter)
 	failoverErr := &UpstreamFailoverError{
 		StatusCode:             statusCode,
 		ResponseBody:           responseBody,
 		ResponseHeaders:        responseHeaders.Clone(),
-		RetryableOnSameAccount: retryableOnSameAccount || requestScopedCapacity,
+		RetryableOnSameAccount: retryableOnSameAccount || capacitySameAccountRetry,
 		RequestScopedTransient: requestScopedCapacity,
+		UpstreamRetryAfter:     upstreamRetryAfter,
 	}
 	if requestScopedCapacity {
 		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, responseBody)
@@ -529,6 +509,11 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	oauth429Retry := s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, classificationHeaders, responseBody)
+	if oauth429Retry && isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
+		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
+			oauth429Retry = false
+		}
+	}
 	failoverErr := newOpenAIUpstreamFailoverError(
 		statusCode,
 		responseHeaders,
@@ -539,6 +524,10 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	if statusCode == http.StatusTooManyRequests &&
 		(isOpenAIQuotaExhaustedResponse(responseBody) || isOpenAITerminalQuotaExhaustedResponse(responseBody)) {
 		// Exhausted quota cannot recover within a pool-mode retry budget either.
+		failoverErr.RetryableOnSameAccount = false
+	}
+	if failoverErr.RequestScopedTransient && !openAICapacityShedAllowsSameAccountRetry(failoverErr.UpstreamRetryAfter) &&
+		(account == nil || !account.IsPoolMode()) {
 		failoverErr.RetryableOnSameAccount = false
 	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
@@ -900,6 +889,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, finalizeAccount429Failover(resp, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
+			ResponseHeaders:        resp.Header.Clone(),
 			RetryableOnSameAccount: false,
 		})
 	}
@@ -917,6 +907,19 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
+		// xAI reports an oversized prompt as a flat invalid-argument body that the
+		// shared extractor cannot read; keep the explicit reason as the OpenAI code
+		// and the context window Grok Build needs to compact and resend.
+		if account != nil && account.Platform == PlatformGrok {
+			if exceeded, ok := detectGrokContextLengthExceeded(resp.StatusCode, body); ok {
+				setOpsUpstreamError(c, resp.StatusCode, exceeded.Message, upstreamDetail)
+				if window := grokContextWindowForClient(resp.Header, exceeded.Window); window > 0 {
+					c.Header(grokContextWindowHeader, strconv.FormatInt(window, 10))
+				}
+				writeOpenAIContextLengthExceededError(c, resp.StatusCode, exceeded.Message)
+				return nil, fmt.Errorf("upstream error: %d context_length_exceeded message=%s", resp.StatusCode, exceeded.Message)
+			}
+		}
 		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
@@ -958,6 +961,10 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
 		errMsg = upstreamMsg
 	}
+
+	// Explicit upstream rate limits are the only status where the provider's
+	// own cooldown hint is safe to forward (see UpstreamRateLimitRetryAfterSeconds).
+	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
@@ -1129,6 +1136,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		return nil, finalizeAccount429Failover(resp, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
+			ResponseHeaders:        resp.Header.Clone(),
 			RetryableOnSameAccount: false,
 		})
 	}
@@ -1148,6 +1156,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
+	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 	writeError(c, resp.StatusCode, errType, upstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

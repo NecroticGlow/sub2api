@@ -22,6 +22,17 @@ def git(*args, optional=False):
 def blob(ref, name):
     return git('show', f'{ref}:{name}', optional=True)
 
+# A complete old repository closure may also lack the OpenAI rotation CAS.
+# Delegate only when that production contract is still exactly historical;
+# the helper archives the unrelated candidate-only test with blob evidence.
+auth_contract = 'backend/internal/repository/account_repo.go'
+auth_old = blob(baseline, auth_contract)
+auth_current = root / auth_contract
+if (auth_old is not None and auth_current.is_file()
+        and auth_current.read_bytes() == auth_old):
+    subprocess.run(['bash', str(pathlib.Path(__file__).resolve().with_name('prepare-issue1126-auth-red-fixture.sh')),
+                    baseline, str(root), candidate, str(root / 'evidence')], check=True)
+
 contracts = ('backend/internal/handler/openai_gateway_handler.go',
              'backend/internal/service/openai_gateway_service.go')
 for name in contracts:
@@ -79,6 +90,12 @@ for name in manifest.read_text().splitlines():
     path = root / name
     old, new = blob(baseline, name), blob(candidate, name)
     current = path.read_bytes() if path.exists() else None
+    if name == 'backend/internal/handler/ops_error_logger_test.go':
+        for contract in ('backend/internal/service/ops_port.go',
+                         'backend/internal/handler/ops_error_logger.go'):
+            historical = blob(baseline, contract)
+            if historical is None or (root / contract).read_bytes() != historical:
+                raise RuntimeError(f'ops fixture requires the exact historical contract: {contract}')
     if current == old:
         continue
     if current != new:
@@ -87,4 +104,19 @@ for name in manifest.read_text().splitlines():
         path.unlink()
     else:
         path.write_bytes(old)
+    if name == 'backend/internal/handler/ops_error_logger_test.go':
+        expected = git('rev-parse', f'{baseline}:{name}').decode().strip() if old is not None else 'absent'
+        actual = git('hash-object', str(path)).decode().strip() if path.exists() else 'absent'
+        if actual != expected:
+            raise RuntimeError(f'historical ops fixture blob mismatch: {name}')
+        candidate_blob = git('rev-parse', f'{candidate}:{name}').decode().strip()
+        print(f'ops fixture baseline={baseline} candidate={candidate} path={name} candidate_blob={candidate_blob} baseline_blob={expected} actual_blob={actual}')
     print(f'upstream independent fixture baseline={baseline} candidate={candidate} path={name} restored={"baseline" if old else "absent"}')
+
+# v0.2.28 adds independent pool/platform cases to this package. They are not
+# historical recovery oracles and remain fully covered by candidate GREEN.
+subprocess.run([
+    sys.executable, str(pathlib.Path(__file__).with_name('prepare-v028-red-fixtures.py')),
+    str(root), baseline, candidate,
+    r'^(TestIssue|TestOpenAIWSMixedOwner|TestOpenAI409|TestOpenAI400|TestOpenAIWSPlaintext|TestOpenAIWSFollowup|TestOAuth429WeeklyOnly)'
+], check=True)

@@ -276,17 +276,20 @@
             <div class="key-usage-cell text-sm">
               <div class="flex items-center gap-1.5">
                 <span class="key-usage-label text-gray-500 dark:text-gray-400">{{ t('keys.today') }}:</span>
-                <span v-if="usageLoading && !usageStats[row.id]" data-test="usage-pending"
+                <span v-if="usageLoading" data-test="usage-pending"
                   class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600" />
-                <span v-else class="key-usage-amount font-medium text-gray-900 dark:text-white">
+                <span v-else-if="usageStats[row.id]" class="key-usage-amount font-medium text-gray-900 dark:text-white">
                   {{ formatUsageCost(row.id, 'today_actual_cost') }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5">
                 <span class="key-usage-label text-gray-500 dark:text-gray-400">{{ t(usagePreset === '30days' ? 'keys.total' : 'keys.selectedPeriod') }}:</span>
-                <span class="key-usage-amount font-medium text-gray-900 dark:text-white" :title="`${usageStartDate} ~ ${usageEndDate}`">
+                <span v-if="usageLoading" class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600" />
+                <span v-else-if="usageStats[row.id]" class="key-usage-amount font-medium text-gray-900 dark:text-white" :title="`${usageStartDate} ~ ${usageEndDate}`">
                   {{ formatUsageCost(row.id, 'total_actual_cost') }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <!-- Quota progress (if quota is set) -->
               <div v-if="row.quota > 0" class="mt-1.5">
@@ -673,19 +676,13 @@
               />
             </template>
           </Select>
-          <fieldset v-if="!publicSettingsLoading && multiGroupEnabled" class="mt-3 space-y-2" data-testid="key-additional-groups">
-            <legend class="input-label">{{ t('keys.additionalGroups') }}</legend>
-            <p class="input-hint">{{ t('keys.multiGroupHint') }}</p>
-            <div class="max-h-48 space-y-2 overflow-y-auto">
-              <label v-for="option in groupOptions.filter(item => item.value !== null && item.value !== formData.group_id)"
-                :key="String(option.value)" class="flex items-center gap-2 text-sm">
-                <input v-model="formData.group_ids" type="checkbox" :value="option.value" :disabled="!formData.group_ids.includes(Number(option.value)) && selectedFormGroupIDs().length >= 20" />
-                <GroupBadge :name="option.label" :platform="option.platform"
-                  :subscription-type="option.subscriptionType" :rate-multiplier="option.rate"
-                  :user-rate-multiplier="option.userRate" />
-              </label>
-            </div>
-          </fieldset>
+          <KeyAdditionalGroups
+            v-if="!publicSettingsLoading && multiGroupEnabled"
+            v-model="formData.group_ids"
+            :groups="groups"
+            :primary-group-id="formData.group_id"
+            :user-rates="userGroupRates"
+          />
           <p v-if="!multiGroupEnabled" class="input-hint" data-testid="key-single-group-hint">{{ t('keys.singleGroupHint') }}</p>
         </div>
 
@@ -1337,6 +1334,7 @@
 
 <script setup lang="ts">
 import { userGroupName } from '@/utils/userPlatformColors'
+import { useRoute, useRouter } from 'vue-router'
 import UserKeyRiskNotices from '@/features/ip-audit/UserKeyRiskNotices.vue'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
@@ -1346,10 +1344,15 @@ import UserKeyRiskNotices from '@/features/ip-audit/UserKeyRiskNotices.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 const { t } = useI18n()
+const connectRoute = useRoute()
+const connectRouter = useRouter()
+// Only this fixed return target is accepted; never redirect to a supplied URL.
+const returnToConnect = connectRoute?.query.returnTo === 'connect' && connectRoute?.query.create === '1'
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
+import KeyAdditionalGroups from '@/components/keys/KeyAdditionalGroups.vue'
 import ApiKeyModelPolicyDialog from '@/components/admin/user/ApiKeyModelPolicyDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
@@ -2257,7 +2260,7 @@ const handleSubmit = async () => {
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
-      await keysAPI.create(
+      const createdKey = await keysAPI.create(
         formData.value.name,
         formData.value.group_id,
         formData.value.fallback_group_id,
@@ -2271,6 +2274,11 @@ const handleSubmit = async () => {
         multiGroupEnabled.value ? selectedFormGroupIDs() : undefined
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
+      if (returnToConnect) {
+        closeModals()
+        await connectRouter.push({ path: '/connect', query: { key: String(createdKey.id) } })
+        return
+      }
       // Only advance tour if active, on submit step, and creation succeeded
       if (onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')) {
         onboardingStore.nextStep(500)
@@ -2451,6 +2459,7 @@ function formatResetTime(resetAt: string | null): string {
 }
 
 onMounted(() => {
+  if (returnToConnect) showCreateModal.value = true
   loadSavedColumns()
   loadApiKeys()
   loadGroupPricing()

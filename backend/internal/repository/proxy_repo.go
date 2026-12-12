@@ -303,16 +303,7 @@ func (r *proxyRepository) List(ctx context.Context, params pagination.Pagination
 
 // ListWithFilters lists proxies with optional filtering by protocol, status, and search query
 func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, protocol, status, search string) ([]service.Proxy, *pagination.PaginationResult, error) {
-	q := r.client.Proxy.Query()
-	if protocol != "" {
-		q = q.Where(proxy.ProtocolEQ(protocol))
-	}
-	if status != "" {
-		q = q.Where(proxy.StatusEQ(status))
-	}
-	if search != "" {
-		q = q.Where(proxy.NameContainsFold(search))
-	}
+	q := r.filteredProxyQuery(protocol, status, search)
 
 	total, err := q.Count(ctx)
 	if err != nil {
@@ -341,16 +332,7 @@ func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination
 
 // ListWithFiltersAndAccountCount lists proxies with filters and includes account count per proxy
 func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, params pagination.PaginationParams, protocol, status, search string) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
-	q := r.client.Proxy.Query()
-	if protocol != "" {
-		q = q.Where(proxy.ProtocolEQ(protocol))
-	}
-	if status != "" {
-		q = q.Where(proxy.StatusEQ(status))
-	}
-	if search != "" {
-		q = q.Where(proxy.NameContainsFold(search))
-	}
+	q := r.filteredProxyQuery(protocol, status, search)
 
 	total, err := q.Count(ctx)
 	if err != nil {
@@ -374,6 +356,23 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 	}
 
 	return r.buildProxyWithAccountCountResult(ctx, proxies, params, int64(total))
+}
+
+func (r *proxyRepository) filteredProxyQuery(protocol, status, search string) *dbent.ProxyQuery {
+	q := r.client.Proxy.Query()
+	if protocol != "" {
+		q = q.Where(proxy.ProtocolEQ(protocol))
+	}
+	if status != "" {
+		q = q.Where(proxy.StatusEQ(status))
+	}
+	if search = strings.TrimSpace(search); search != "" {
+		q = q.Where(proxy.Or(
+			proxy.NameContainsFold(search),
+			proxy.HostContainsFold(search),
+		))
+	}
+	return q
 }
 
 func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent.ProxyQuery, params pagination.PaginationParams, total int) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
@@ -409,6 +408,11 @@ func (r *proxyRepository) buildProxyWithAccountCountResult(ctx context.Context, 
 		return nil, nil, err
 	}
 
+	dailyCounts, err := r.initialOAuthDailyCounts(ctx, proxies)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
 	for i := range proxies {
 		proxyOut := proxyEntityToService(proxies[i])
@@ -416,8 +420,9 @@ func (r *proxyRepository) buildProxyWithAccountCountResult(ctx context.Context, 
 			continue
 		}
 		result = append(result, service.ProxyWithAccountCount{
-			Proxy:        *proxyOut,
-			AccountCount: counts[proxyOut.ID],
+			Proxy:           *proxyOut,
+			AccountCount:    counts[proxyOut.ID],
+			OAuthUsageToday: dailyCounts[proxyOut.ID],
 		})
 	}
 
@@ -629,6 +634,11 @@ func (r *proxyRepository) ListActiveWithAccountCount(ctx context.Context) ([]ser
 	}
 
 	// Build result with account counts
+	dailyCounts, err := r.initialOAuthDailyCounts(ctx, proxies)
+	if err != nil {
+		return nil, err
+	}
+
 	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
 	for i := range proxies {
 		proxyOut := proxyEntityToService(proxies[i])
@@ -636,8 +646,9 @@ func (r *proxyRepository) ListActiveWithAccountCount(ctx context.Context) ([]ser
 			continue
 		}
 		result = append(result, service.ProxyWithAccountCount{
-			Proxy:        *proxyOut,
-			AccountCount: counts[proxyOut.ID],
+			Proxy:           *proxyOut,
+			AccountCount:    counts[proxyOut.ID],
+			OAuthUsageToday: dailyCounts[proxyOut.ID],
 		})
 	}
 

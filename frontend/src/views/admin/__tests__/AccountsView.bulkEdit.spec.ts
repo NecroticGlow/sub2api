@@ -46,7 +46,7 @@ vi.mock('@/api/admin', () => ({
       toggleSchedulable: vi.fn()
     },
     proxies: {
-      getAll: getAllProxies
+      getAllWithCount: getAllProxies
     },
     groups: {
       getAll: getAllGroups
@@ -911,7 +911,8 @@ describe('admin AccountsView bulk edit scope', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-account-id]').map(item => item.attributes('data-account-id'))).toEqual(['11', '13'])
     expect(wrapper.get('[data-account-id="11"]').element).toBe(row)
-    expect(getBatchTodayStats).toHaveBeenCalledTimes(statsCalls)
+    expect(getBatchTodayStats).toHaveBeenCalledTimes(statsCalls + 1)
+    expect(getBatchTodayStats).toHaveBeenLastCalledWith([11, 13], expect.objectContaining({ signal: expect.any(AbortSignal) }))
     wrapper.unmount()
   })
 

@@ -6,6 +6,12 @@ import {
   type ProviderProtocolRule
 } from '@/constants/platformCatalog'
 
+/** Ollama Cloud credits 模式的月度信用额度（USD）：仅接受正有限数，否则返回 null。 */
+export function parseOllamaMonthlyCreditUsd(input: string): number | null {
+  const value = Number.parseFloat(input)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
 export function applyInterceptWarmup(
   credentials: Record<string, unknown>,
   enabled: boolean,
@@ -341,6 +347,7 @@ export const GROK_BASE_URL_PRESETS: GrokBaseUrlPreset[] = [
 
 export type CnAccountMode = 'payg' | 'coding'
 export type OpenCodeAccountMode = 'zen' | 'go'
+export type OllamaCloudAccountMode = 'ollama_legacy' | 'ollama_credits'
 export type CnProviderPlatform = 'kimi' | 'zhipu' | 'deepseek' | 'minimax'
 
 /** adaptive 按入站协议（或按模型规则）选择原生端点。 */
@@ -378,6 +385,20 @@ export function providerRoutesByModel(platform: string): boolean {
   return getProviderProfile(platform)?.routing === 'by_model'
 }
 
+/** 供应商未显式配置 api_protocol 时的默认协议（与后端 Account.GetAPIProtocol 对齐）。 */
+export function defaultProviderApiProtocol(platform: string): CnApiProtocol {
+  const configured = getProviderProfile(platform)?.default_api_protocol
+  if (
+    configured === 'adaptive' ||
+    configured === 'chat_completions' ||
+    configured === 'anthropic' ||
+    configured === 'responses'
+  ) {
+    return configured
+  }
+  return providerRoutesByModel(platform) ? 'adaptive' : 'chat_completions'
+}
+
 /** 上游模型目录给出每个模型支持的协议；未命中分流规则的模型据此选协议。 */
 export function providerHasModelCatalog(platform: string): boolean {
   return getProviderProfile(platform)?.model_catalog === true
@@ -386,6 +407,10 @@ export function providerHasModelCatalog(platform: string): boolean {
 /** 接入模式的展示名；未知模式原样显示。 */
 export function providerModeLabel(mode: string, t: (key: string) => string): string {
   switch (mode) {
+    case 'ollama_legacy':
+      return t('admin.accounts.ollamaCloud.accountMode.legacy')
+    case 'ollama_credits':
+      return t('admin.accounts.ollamaCloud.accountMode.credits')
     case 'payg':
       return t('admin.accounts.cnProviders.accountMode.payg')
     case 'coding':
@@ -421,6 +446,12 @@ export const OPENCODE_GO_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'cha
 export const OPENCODE_GO_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'anthropic')
 export const OPENCODE_ZEN_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'chat_completions')
 export const OPENCODE_ZEN_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'anthropic')
+
+// Ollama Cloud 默认端点（与后端 service/domain_constants.go 的 DefaultOllamaCloudBaseURL /
+// DefaultOllamaCloudAnthropicBaseURL 一字不差）。anthropic 档不带 /v1：后端按协议拼接
+// /v1/messages，预设若带 /v1 会拼出 /v1/v1/messages 静默 404。
+export const OLLAMA_BASE_URL = 'https://ollama.com/v1'
+export const OLLAMA_ANTHROPIC_BASE_URL = 'https://ollama.com'
 
 export function isOpenCodeGoPlatform(platform: string): boolean {
   return platform === 'opencode_go'
@@ -638,6 +669,7 @@ export interface CNUsageCellAccount {
   platform: string
   type: string
   credentials?: Record<string, unknown>
+  extra?: Record<string, unknown>
 }
 
 // Command Code、Cline、Mistral 的积分/预算与用量接口只查官方主机上的 API Key 账号（与后端
@@ -647,14 +679,19 @@ const OFFICIAL_ACCOUNT_API_PLATFORMS = ['command_code', 'cline', 'mistral']
 
 function cnUsageCellAccountMode(account: CNUsageCellAccount): string {
   const mode = account.credentials?.account_mode
-  return typeof mode === 'string' ? mode : ''
+  const normalized = typeof mode === 'string' ? mode.trim() : ''
+  // Account.GetAccountMode accepts payg/coding; OpenCode's existing go/zen
+  // display modes remain available to the shared visibility helpers.
+  if (account.platform === 'opencode_go') return normalized
+  return normalized === 'payg' || normalized === 'coding' ? normalized : ''
 }
 
 /** 与后端 Account.GetAPIProtocol 一致：按模型分流的供应商未指定原生协议时为 adaptive。 */
 function accountUsesAdaptiveProtocol(platform: string, mode: string, protocol: unknown): boolean {
-  if (protocol === 'adaptive') return true
-  if (protocol === 'chat_completions' || protocol === 'anthropic') return false
-  if (protocol === 'responses' && cnSupportsNativeResponses(platform, mode)) return false
+  const normalized = typeof protocol === 'string' ? protocol.trim() : ''
+  if (normalized === 'adaptive') return true
+  if (normalized === 'chat_completions' || normalized === 'anthropic') return false
+  if (normalized === 'responses' && cnSupportsNativeResponses(platform, mode)) return false
   return providerRoutesByModel(platform)
 }
 
@@ -701,7 +738,27 @@ export function cnBalanceCellVisible(account: CNUsageCellAccount): boolean {
   const { platform } = account
   const mode = cnUsageCellAccountMode(account)
   if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)
-  return (platform === 'kimi' || platform === 'deepseek') && mode !== 'coding'
+  if (platform === 'deepseek') {
+    if (account.type !== 'apikey' || mode === 'coding') return false
+    if (cnBalanceProbeAllowed(account)) return true
+    // Legacy snapshots have no endpoint provenance. Retain valid saved values as
+    // read-only history, including zero, without inferring custom API support.
+    const extra = account.extra
+    if (typeof extra?.deepseek_balance === 'number' && Number.isFinite(extra.deepseek_balance)) return true
+    return Array.isArray(extra?.deepseek_balances) && extra.deepseek_balances.some(entry => {
+      if (!entry || typeof entry !== 'object') return false
+      const { currency, balance } = entry as Record<string, unknown>
+      return typeof currency === 'string' && typeof balance === 'number' && Number.isFinite(balance)
+    })
+  }
+  return platform === 'kimi' && mode !== 'coding'
+}
+
+/** Saved DeepSeek balances do not authorize probes against unproven custom URLs. */
+export function cnBalanceProbeAllowed(account: CNUsageCellAccount): boolean {
+  if (account.platform !== 'deepseek') return cnBalanceCellVisible(account)
+  const mode = cnUsageCellAccountMode(account)
+  return mode !== 'coding' && officialAccountAPISupported(account, mode)
 }
 
 /**

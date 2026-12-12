@@ -15,7 +15,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 37 // v37: upstream policies and fork fallback-group data
+const apiKeyAuthSnapshotVersion = 39 // v39: upstream subsite ownership and fork fallback-group data
 
 // Local-only generation wrapper. Old entries remain bounded by existing TTL
 // and capacity, but cannot authorize after a subscription recovery checkpoint.
@@ -396,6 +396,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ID:                         apiKey.User.ID,
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
+			SubsiteID:                  apiKey.User.SubsiteID,
 			Balance:                    apiKey.User.Balance,
 			Concurrency:                apiKey.User.Concurrency,
 			AllowedGroups:              apiKey.User.AllowedGroups,
@@ -468,6 +469,8 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			AllowLive:                       apiKey.Group.AllowLive,
 			ForceOpenAIFast:                 apiKey.Group.ForceOpenAIFast,
 			ForceOpenAIUltrafast:            apiKey.Group.ForceOpenAIUltrafast,
+			ForceOpenAIUltrafastOAuthOnly:   apiKey.Group.ForceOpenAIUltrafastOAuthOnly,
+			ForceOpenAIFastOAuthOnly:        apiKey.Group.ForceOpenAIFastOAuthOnly,
 			FreeOpenAIFast:                  apiKey.Group.FreeOpenAIFast,
 			FreeOpenAIUltrafast:             apiKey.Group.FreeOpenAIUltrafast,
 			DefaultMappedModel:              apiKey.Group.DefaultMappedModel,
@@ -524,6 +527,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ID:                          snapshot.User.ID,
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,
+			SubsiteID:                   snapshot.User.SubsiteID,
 			Balance:                     snapshot.User.Balance,
 			Concurrency:                 snapshot.User.Concurrency,
 			AllowedGroups:               snapshot.User.AllowedGroups,
@@ -589,6 +593,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			AllowLive:                       snapshot.Group.AllowLive,
 			ForceOpenAIFast:                 snapshot.Group.ForceOpenAIFast,
 			ForceOpenAIUltrafast:            snapshot.Group.ForceOpenAIUltrafast,
+			ForceOpenAIUltrafastOAuthOnly:   snapshot.Group.ForceOpenAIUltrafastOAuthOnly,
+			ForceOpenAIFastOAuthOnly:        snapshot.Group.ForceOpenAIFastOAuthOnly,
 			FreeOpenAIFast:                  snapshot.Group.FreeOpenAIFast,
 			FreeOpenAIUltrafast:             snapshot.Group.FreeOpenAIUltrafast,
 			DefaultMappedModel:              snapshot.Group.DefaultMappedModel,

@@ -295,32 +295,36 @@ func filterOpenCodePrompt(text string) string {
 	return ""
 }
 
-// stripClaudeAttribution removes the leading Claude Code attribution metadata line
-// from Antigravity system text. This is prompt metadata, not an HTTP header; it
-// can trigger RESOURCE_EXHAUSTED on the Google upstream. Keep this scoped to the
-// Antigravity transformer: native Anthropic OAuth may require the attribution.
-// claudeIdentityOpeners 是部分 Anthropic 客户端放在系统块开头的 Claude Agent SDK 身份语句。
-// 仅移除 x-anthropic-billing-header 行还不够：如果系统文本仍以这些语句开头，
-// Google 上游仍会返回 429 RESOURCE_EXHAUSTED。
-//
 // The patterns are anchored at the start of a system block on purpose, so user
-// instructions that merely mention Claude or Anthropic are left untouched.
-var claudeIdentityOpeners = []*regexp.Regexp{
+// instructions that merely mention Claude, GPT or their vendors are left untouched.
+var systemIdentityOpeners = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)^[ \t\r\n]*You are a Claude agent, built on Anthropic'?s Claude Agent SDK\.?`),
 	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Claude Code, Anthropic'?s official CLI for Claude\.?`),
+	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Codex,? (?:a coding agent |an agent )?based on GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*\.?`),
+	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Codex, a coding agent\.`),
+	regexp.MustCompile(`(?i)^[ \t\r\n]*You are GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)* running in the Codex CLI\.?`),
 }
 
-// neutralizeClaudeIdentity rewrites a leading vendor identity sentence into a
-// vendor-neutral one. It keeps the rest of the block, including any user
-// instructions that follow.
-func neutralizeClaudeIdentity(text string) string {
-	for _, re := range claudeIdentityOpeners {
+// NeutralizeSystemIdentity removes leading client attribution and rewrites a
+// leading vendor identity sentence, preserving the rest of the system block.
+// Only Antigravity forwarding should use this; native Anthropic may require attribution.
+func NeutralizeSystemIdentity(text string) string {
+	text = stripClaudeAttribution(text)
+	for _, re := range systemIdentityOpeners {
 		if loc := re.FindStringIndex(text); loc != nil {
+			if strings.HasPrefix(text[loc[1]:], ",") {
+				return "You are an AI agent" + text[loc[1]:]
+			}
+			if loc[1] < len(text) && !strings.ContainsAny(text[loc[1]:loc[1]+1], " \t\r\n") {
+				continue
+			}
 			return "You are an AI agent." + text[loc[1]:]
 		}
 	}
 	return text
 }
+
+func neutralizeClaudeIdentity(text string) string { return NeutralizeSystemIdentity(text) }
 
 func stripClaudeAttribution(text string) string {
 	trimmed := strings.TrimLeft(text, " \t\r\n")
@@ -419,9 +423,21 @@ func buildSystemInstruction(system json.RawMessage, modelName string, opts Trans
 }
 
 // buildContents 构建 contents
+//
+// {role: "system"} messages before the first model turn are the conversation's
+// standing context and go to systemInstruction. Later ones are notices an agent
+// client adds as the conversation goes on (Claude Code adds one after each tool
+// result); they stay at their place as user text. systemInstruction precedes
+// the contents in the prompt, and Gemini's implicit cache only matches a prompt
+// prefix, so a notice appended there would change every request's prefix and
+// leave the whole conversation uncached.
 func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isThinkingEnabled, allowDummyThought, multimodalToolResults bool) ([]GeminiContent, []GeminiPart, bool, error) {
 	var contents []GeminiContent
 	var systemParts []GeminiPart
+	// Notices that follow a model turn wait for the next user turn: a
+	// functionCall must be followed directly by its functionResponse.
+	var pendingNotices []GeminiPart
+	seenModel := false
 	strippedThinking := false
 
 	for i, msg := range messages {
@@ -439,8 +455,29 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 		}
 
 		if role == "system" {
-			systemParts = append(systemParts, parts...)
+			parts = trimSystemTextParts(parts)
+			if !seenModel {
+				systemParts = append(systemParts, parts...)
+				continue
+			}
+			notice := systemReminderParts(parts)
+			if n := len(contents); n > 0 && contents[n-1].Role == "user" && len(pendingNotices) == 0 {
+				contents[n-1].Parts = append(contents[n-1].Parts, notice...)
+			} else {
+				pendingNotices = append(pendingNotices, notice...)
+			}
 			continue
+		}
+
+		if role == "model" {
+			seenModel = true
+			if len(pendingNotices) > 0 {
+				contents = append(contents, GeminiContent{Role: "user", Parts: pendingNotices})
+				pendingNotices = nil
+			}
+		} else if len(pendingNotices) > 0 {
+			parts = append(parts, pendingNotices...)
+			pendingNotices = nil
 		}
 
 		// 只有 Gemini 模型支持 dummy thinking block workaround
@@ -473,8 +510,46 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 			Parts: parts,
 		})
 	}
+	if len(pendingNotices) > 0 {
+		contents = append(contents, GeminiContent{Role: "user", Parts: pendingNotices})
+	}
 
 	return contents, systemParts, strippedThinking, nil
+}
+
+// trimSystemTextParts renders a system message's text the same way whether
+// the client sent it as a string (which buildParts trims) or as text blocks:
+// Claude Code sends its newest system message as blocks with cache_control and
+// the same message as a string once it is history.
+func trimSystemTextParts(parts []GeminiPart) []GeminiPart {
+	out := parts[:0]
+	for _, p := range parts {
+		if isPlainTextPart(p) {
+			p.Text = strings.TrimSpace(p.Text)
+			if p.Text == "" {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// systemReminderParts marks a system notice placed in a user turn the way
+// agent clients mark harness text in user turns.
+func systemReminderParts(parts []GeminiPart) []GeminiPart {
+	out := make([]GeminiPart, 0, len(parts))
+	for _, p := range parts {
+		if isPlainTextPart(p) {
+			p.Text = "<system-reminder>\n" + p.Text + "\n</system-reminder>"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func isPlainTextPart(p GeminiPart) bool {
+	return !p.Thought && p.InlineData == nil && p.FunctionCall == nil && p.FunctionResponse == nil
 }
 
 // DummyThoughtSignature 用于跳过 Gemini 3 thought_signature 验证
@@ -486,6 +561,7 @@ const DummyThoughtSignature = "skip_thought_signature_validator"
 // allowDummyThought: 只有 Gemini 模型支持 dummy thought signature
 func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDummyThought, multimodalToolResults bool) ([]GeminiPart, bool, error) {
 	var parts []GeminiPart
+	var toolResults []GeminiPart
 	strippedThinking := false
 
 	// 尝试解析为字符串
@@ -596,7 +672,7 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 					response.Parts = append(response.Parts, GeminiFunctionResponsePart{InlineData: part.InlineData})
 				}
 			}
-			parts = append(parts, GeminiPart{FunctionResponse: response})
+			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
 			if !multimodalToolResults {
 				toolMediaParts = append(toolMediaParts, media...)
 			}
@@ -605,7 +681,7 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 
 	parts = append(parts, toolMediaParts...)
 
-	return parts, strippedThinking, nil
+	return append(toolResults, parts...), strippedThinking, nil
 }
 
 // parseToolResultContent 解析 tool_result 的 content

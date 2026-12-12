@@ -39,7 +39,17 @@ func RegisterAdminRoutes(
 	admin.Use(middleware.AdminComplianceGuard(settingService))
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
+	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
 	registerQQBotAdminRoutes(admin, h)
+	if h.Subsite != nil {
+		admin.GET("/collaboration/settings", h.Subsite.Settings)
+		admin.PUT("/collaboration/settings", gin.HandlerFunc(stepUpAuth), h.Subsite.SaveSettings)
+		admin.GET("/subsites", h.Subsite.AdminList)
+		admin.PUT("/subsites/:id/status", gin.HandlerFunc(stepUpAuth), h.Subsite.AdminStatus)
+		admin.GET("/subsites/:id/groups", h.Subsite.AdminGroups)
+		admin.PUT("/subsites/:id/groups", gin.HandlerFunc(stepUpAuth), h.Subsite.AdminGroups)
+		admin.POST("/subsites/:id/settle", gin.HandlerFunc(stepUpAuth), h.Subsite.AdminSettle)
+	}
 	if h.Lottery != nil {
 		lottery := admin.Group("/lottery")
 		lottery.GET("/settings", h.Lottery.Settings)
@@ -226,6 +236,7 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 	{
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
+		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
 		risk.POST("/api-keys/test", h.Admin.ContentModeration.TestAPIKeys)
 		risk.GET("/status", h.Admin.ContentModeration.GetStatus)
 		risk.GET("/safety-prompt/config", h.Admin.ContentModeration.GetSafetyPromptConfig)
@@ -258,6 +269,11 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		// AI observe mode uses a separate bounded companion service. These routes
 		// deliberately grant no production account/scheduling mutation capability.
+		ops.GET("/ai/foundation", h.Admin.Ops.GetAIOpsFoundation)
+		ops.GET("/ai/fallback-policy", h.Admin.Ops.GetAIOpsFallback)
+		ops.PUT("/ai/fallback-policy", h.Admin.Ops.SaveAIOpsFallback)
+		ops.GET("/ai/incidents", h.Admin.Ops.GetAIOpsIncidents)
+		ops.POST("/ai/investigations", h.Admin.Ops.InvestigateAIOpsIncident)
 		ops.GET("/ai/status", h.Admin.Ops.GetAIOpsStatus)
 		ops.GET("/ai/runs", h.Admin.Ops.ListAIOpsRuns)
 		ops.GET("/ai/runs/:id", h.Admin.Ops.GetAIOpsRun)
@@ -384,6 +400,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	users := admin.Group("/users")
 	{
 		users.GET("", h.Admin.User.List)
+		users.GET("/live-usage", h.Admin.User.GetLiveUsage)
 		users.GET("/:id", h.Admin.User.GetByID)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)
 		users.POST("", h.Admin.User.Create)
@@ -459,9 +476,6 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
-		accounts.GET("/astra-gateway/status", h.Admin.Account.AstraGatewayStatus)
-		accounts.GET("/astra-gateway/history", h.Admin.Account.AstraGatewayHistory)
-		accounts.POST("/astra-gateway/test", h.Admin.Account.AstraGatewayTest)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
@@ -501,6 +515,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.PUT("/:id", h.Admin.Account.Update)
 		accounts.GET("/:id/grok-media-eligibility", h.Admin.Account.GetGrokMediaEligibility)
 		accounts.PUT("/:id/grok-media-eligibility", h.Admin.Account.UpdateGrokMediaEligibility)
+		accounts.GET("/:id/cost-guard", h.Admin.Account.GetUpstreamCostGuard)
+		accounts.PUT("/:id/cost-guard", h.Admin.Account.SaveUpstreamCostGuard)
 		accounts.GET("/:id/upstream-billing-probe/config", h.Admin.Account.GetNewAPIConfig)
 		accounts.POST("/:id/upstream-billing-probe/config/preview", h.Admin.Account.PreviewNewAPIConfig)
 		accounts.PUT("/:id/upstream-billing-probe/config", h.Admin.Account.SaveNewAPIConfig)
@@ -783,6 +799,10 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// 面板 API 限流配置
 		adminSettings.GET("/panel-rate-limit", h.Admin.Setting.GetPanelRateLimitSettings)
 		adminSettings.PUT("/panel-rate-limit", h.Admin.Setting.UpdatePanelRateLimitSettings)
+
+		// 站点主题（主色/中性色/圆角/字体/默认明暗）
+		adminSettings.GET("/theme", h.Admin.Setting.GetSiteTheme)
+		adminSettings.PUT("/theme", h.Admin.Setting.UpdateSiteTheme)
 		// 流超时处理配置
 		adminSettings.GET("/stream-timeout", h.Admin.Setting.GetStreamTimeoutSettings)
 		adminSettings.PUT("/stream-timeout", h.Admin.Setting.UpdateStreamTimeoutSettings)
@@ -865,6 +885,12 @@ func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	system := admin.Group("/system")
 	{
 		system.GET("/version", h.Admin.System.GetVersion)
+		system.GET("/load-balancer", h.Admin.System.LoadBalancerState)
+		system.GET("/load-balancer/releases", h.Admin.System.LoadBalancerReleases)
+		system.POST("/load-balancer/refresh", h.Admin.System.LoadBalancerRefresh)
+		system.POST("/load-balancer/tasks", h.Admin.System.LoadBalancerAction)
+		system.POST("/load-balancer/tasks/:id/cancel", h.Admin.System.LoadBalancerCancel)
+		system.POST("/load-balancer/tasks/:id/reconcile", h.Admin.System.LoadBalancerReconcile)
 		system.GET("/mihomo", h.Admin.System.GetMihomo)
 		system.POST("/mihomo", h.Admin.System.ManageMihomo)
 		system.PUT("/mihomo/download-mode", h.Admin.System.SetMihomoDownloadMode)
@@ -953,6 +979,7 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	admin.GET("/account-ops/alerts", h.Admin.AccountOps.List)
 	admin.GET("/account-ops/balance-accounts", h.Admin.AccountOps.BalanceAccounts)
 	admin.GET("/account-ops/threshold-accounts", h.Admin.AccountOps.ThresholdAccounts)
+	admin.POST("/account-ops/accounts/:id/balance/refresh", h.Admin.Account.RefreshAccountOpsBalance)
 	admin.GET("/account-ops/groups", h.Admin.AccountOps.Groups)
 	admin.PUT("/account-ops/groups", h.Admin.AccountOps.SaveGroups)
 	admin.POST("/account-ops/webhooks/:id/test", h.Admin.AccountOps.TestWebhook)
@@ -1147,6 +1174,15 @@ func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		affiliates.GET("/invites", h.Admin.Affiliate.ListInviteRecords)
 		affiliates.GET("/rebates", h.Admin.Affiliate.ListRebateRecords)
 		affiliates.GET("/transfers", h.Admin.Affiliate.ListTransferRecords)
+		affiliates.PUT("/agents/:user_id", h.Admin.Affiliate.SetAgentEnabled)
+		affiliates.GET("/agents", h.Admin.Affiliate.ListAgents)
+		affiliates.GET("/agents/:user_id/groups", h.Admin.Affiliate.ListAgentGroupRates)
+		affiliates.PUT("/agents/:user_id/groups/:group_id", h.Admin.Affiliate.SetAgentPurchaseMultiplier)
+		affiliates.PUT("/agents/:user_id/groups/:group_id/enabled", h.Admin.Affiliate.SetAgentGroupEnabled)
+		affiliates.GET("/agents/:user_id/ledger", h.Admin.Affiliate.AgentLedger)
+		affiliates.GET("/agents/:user_id/totals", h.Admin.Affiliate.AgentTotals)
+		affiliates.POST("/agents/:user_id/settlements", h.Admin.Affiliate.SettleAgent)
+		affiliates.POST("/agents/:user_id/ledger/:entry_id/reversals", h.Admin.Affiliate.ReverseAgentUsage)
 
 		users := affiliates.Group("/users")
 		{

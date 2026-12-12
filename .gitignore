@@ -136,6 +136,8 @@ vite.config.js
 user-traffic-pending/
 docs/*
 !docs/clinepass-usage.md
+!docs/ops-alert-error-report.md
+!docs/claude-text-tool-guard.md
 !docs/account-platform-edit.md
 !docs/openai-totp-factor-recovery.md
 !docs/ai-ops-codex.md
@@ -162,9 +164,11 @@ docs/*
 !docs/openai-2fa-dual-oauth.md
 !docs/openai-siwc.md
 !docs/admin-api-keys.md
+!docs/mcp.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
 !docs/easypay-confirmation-recovery.md
+!docs/vip-credit-lock-recovery.md
 !docs/BEPUSDT_PAYMENT.md
 !docs/ADMIN_PAYMENT_INTEGRATION_API.md
 !docs/ASYNC_IMAGE_TASKS.md
@@ -254,3 +258,13 @@ tools/local-worker/
 !/.github/scripts/free-ultrafast-browser.mjs
 
 !docs/smart-ops-retirement.md
+!docs/upstream-rejection-matcher.md
+
+# TLA+ formal verification models and documentation
+!docs/formal-verification/
+!docs/formal-verification/**
+/docs/formal-verification/states/
+
+!docs/BINANCE_UID_PAYMENT.md
+
+!docs/gemini-upstream-protocols.md

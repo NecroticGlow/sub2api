@@ -59,6 +59,7 @@ func RegisterPaymentRoutes(
 			orders.GET("/my", paymentHandler.GetMyOrders)
 			orders.GET("/:id", paymentHandler.GetOrder)
 			orders.POST("/:id/cancel", paymentHandler.CancelOrder)
+			orders.POST("/:id/binance-claim", ratelimit.NewRateLimiter(redisClient).Limit("binance-receipt-claim", 10, time.Minute), paymentHandler.ClaimBinanceOrder)
 			orders.POST("/:id/refund-request", paymentHandler.RequestRefund)
 			orders.GET("/refund-eligible-providers", paymentHandler.GetRefundEligibleProviders)
 		}
@@ -125,6 +126,7 @@ func RegisterPaymentRoutes(
 		collection.DELETE("/wallets/:id", adminPaymentHandler.DeleteBEpusdtWallet)
 		collection.POST("/rates/sync", adminPaymentHandler.SyncBEpusdtRates)
 		collection.POST("/rates", adminPaymentHandler.SaveBEpusdtRate)
+		collection.PUT("/rate-policy", adminPaymentHandler.SaveBEpusdtRatePolicy)
 
 		// Orders
 		adminOrders := adminGroup.Group("/orders")

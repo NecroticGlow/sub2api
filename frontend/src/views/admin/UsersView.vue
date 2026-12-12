@@ -5,7 +5,7 @@
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 basis-full flex-wrap items-center gap-3 md:basis-auto md:flex-1">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
@@ -125,7 +125,7 @@
           </div>
 
           <!-- Right: Actions and Settings -->
-          <div class="flex flex-wrap items-center justify-end gap-2">
+          <div class="flex w-full flex-wrap items-center justify-start gap-2 md:w-auto md:justify-end">
             <!-- Mobile: Secondary buttons (icon only) -->
             <div class="flex items-center gap-2 md:contents">
               <!-- Refresh Button -->
@@ -150,7 +150,7 @@
                 <!-- Dropdown menu -->
                 <div
                   v-if="showFilterDropdown"
-                  class="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                  class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 lg:left-auto lg:right-0"
                 >
                   <!-- Built-in filters -->
                   <button
@@ -206,7 +206,7 @@
                 <!-- Dropdown menu -->
                 <div
                   v-if="showColumnDropdown"
-                  class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                  class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 lg:left-auto lg:right-0"
                 >
                   <button
                     v-for="col in toggleableColumns"
@@ -265,8 +265,8 @@
             </button>
 
             <!-- Create User Button (full width on mobile, auto width on desktop) -->
-            <button @click="showCreateModal = true" class="btn btn-primary flex-1 md:flex-initial">
-              <Icon name="plus" size="md" class="mr-2" />
+            <button @click="showCreateModal = true" class="btn btn-primary flex-1 whitespace-nowrap md:flex-initial">
+              <Icon name="plus" size="md" class="mr-2 shrink-0" />
               {{ t('admin.users.createUser') }}
             </button>
           </div>
@@ -275,10 +275,17 @@
 
       <!-- Users Table -->
       <template #table>
+        <div v-if="listError" role="alert" class="mb-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          <span>{{ t('admin.users.failedToLoad') }} · {{ listError }}</span>
+          <button class="btn btn-secondary shrink-0" :disabled="loading" @click="loadUsers">{{ t('common.retry') }}</button>
+        </div>
+        <p v-if="loading && users.length > 0" role="status" class="mb-3 text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.users.refreshingList') }}
+        </p>
         <DataTable
           :columns="columns"
-          :data="sortedUsers"
-          :loading="loading"
+          :data="users"
+          :loading="loading && users.length === 0"
           row-key="id"
           selectable
           :selected-keys="selectedIds"
@@ -294,13 +301,13 @@
           <template #cell-email="{ value }">
             <div class="flex items-center gap-2">
               <div
-                class="flex h-8 w-8 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
+                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
               >
                 <span class="text-sm font-medium text-primary-700 dark:text-primary-300">
                   {{ value.charAt(0).toUpperCase() }}
                 </span>
               </div>
-              <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <span class="min-w-0 [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{ value }}</span>
             </div>
           </template>
 
@@ -547,7 +554,7 @@
                     </svg>
                   </button>
                   <div class="mt-1 border-t border-gray-100 px-3 py-1 text-[10px] normal-case tracking-normal text-gray-400 dark:border-dark-700 dark:text-dark-500">
-                    {{ t('admin.users.sortCurrentPageOnly') }}
+                    {{ t('admin.users.sortAllMatchingUsers') }}
                   </div>
                 </div>
               </div>
@@ -586,7 +593,7 @@
           </template>
           <template #cell-live_usage="{ row }">
             <div class="flex items-start gap-1">
-              <UserLiveUsageCell :user="row" />
+              <UserLiveUsageCell :user="row" :now="liveUsageNow" />
               <span class="md:hidden">
                 <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.userLiveLoad" :user-id="creditAuth.user?.id" compact />
               </span>
@@ -595,9 +602,11 @@
 
           <template #cell-concurrency="{ row }">
             <UserConcurrencyCell
-              :current="row.current_concurrency ?? 0"
+              v-if="displayConcurrency(row) != null"
+              :current="displayConcurrency(row)!"
               :max="row.concurrency"
             />
+            <span v-else :title="t('admin.users.liveUsageUnavailable')">—</span>
           </template>
 
           <template #cell-status="{ value }">
@@ -674,7 +683,11 @@
           </template>
 
           <template #empty>
+            <p v-if="listError" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+              {{ t('admin.users.failedToLoad') }}
+            </p>
             <EmptyState
+              v-else
               :title="t('admin.users.noUsersYet')"
               :description="t('admin.users.createFirstUser')"
               :action-text="t('admin.users.createUser')"
@@ -809,7 +822,7 @@
     <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
     <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
     <UserAutoCreditModal :show="!!autoCreditUser" :user="autoCreditUser" @close="autoCreditUser = null" @success="loadUsers" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
+    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleBalanceSuccess" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
     <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
@@ -1046,15 +1059,8 @@ const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 // usage 主列或任意 usage_<platform> 子列可见时都需要批量拉取用量数据
 // 列 key → 平台名（'usage' 主列汇总所有平台时为 null）
 // 显式数组取代 Object.keys()：保证迭代顺序（决定列头排序按钮渲染顺序）
-// 不会因 JS 引擎差异或 USAGE_COLUMN_PLATFORMS 属性顺序调整而静默变化。
+// 不会因 JS 引擎差异或对象属性顺序调整而静默变化。
 const USAGE_COLUMN_KEYS: readonly string[] = ['usage', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity']
-const USAGE_COLUMN_PLATFORMS: Record<string, string | null> = {
-  usage: null,
-  usage_anthropic: 'anthropic',
-  usage_openai: 'openai',
-  usage_gemini: 'gemini',
-  usage_antigravity: 'antigravity'
-}
 const PLATFORM_USAGE_COLUMNS = USAGE_COLUMN_KEYS.filter((k) => k !== 'usage')
 const hasVisibleUsageColumn = computed(
   () => !hiddenColumns.has('usage') || PLATFORM_USAGE_COLUMNS.some((k) => !hiddenColumns.has(k))
@@ -1073,7 +1079,8 @@ const columns = computed<Column[]>(() =>
 )
 
 const users = ref<AdminUser[]>([])
-const loading = ref(false)
+const loading = ref(true)
+const listError = ref('')
 const searchQuery = ref('')
 const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
@@ -1251,10 +1258,7 @@ const platformQuotaStats = ref<Record<number, PlatformQuotaItem[]>>({})
 const getPlatformUsage = (userId: number, platform: string) =>
   usageStats.value[userId]?.by_platform?.find((p) => p.platform === platform)
 
-// 用量列前端排序：DataTable 工作在 server-side-sort 模式，所有 sortable
-// 字段都会触发后端查询，而用量列数据是异步批量拉取后再合并到当前页，
-// 因此采用独立的前端排序状态对当前页 users 做本地排序。
-// 排序状态独立于后端 sortState 持久化；缺失数据按 0 处理（desc 沉底、asc 置顶）。
+// Usage ordering is applied by the server before pagination.
 type UsageMetric = 'today' | 'total'
 type UsageSortState = { key: string; metric: UsageMetric; order: 'asc' | 'desc' } | null
 const USAGE_SORT_STORAGE_KEY = 'admin-users-usage-sort'
@@ -1309,40 +1313,14 @@ const toggleUsageSort = (key: string, metric: UsageMetric) => {
   }
   persistUsageSort()
   openUsageSortMenu.value = null
+  pagination.page = 1
+  void loadUsers()
 }
 
 // 点击图标本身不触发排序，仅开关菜单；首次排序由用户在菜单内选择 metric 触发（默认 desc，详见 toggleUsageSort）。
 const toggleUsageSortMenu = (key: string) => {
   openUsageSortMenu.value = openUsageSortMenu.value === key ? null : key
 }
-
-const getUsageValue = (userId: number, key: string, metric: UsageMetric): number => {
-  const stats = usageStats.value[userId]
-  if (!stats) return 0
-  const platform = USAGE_COLUMN_PLATFORMS[key]
-  if (platform === null) {
-    return metric === 'today' ? stats.today_actual_cost ?? 0 : stats.total_actual_cost ?? 0
-  }
-  const p = stats.by_platform?.find((x) => x.platform === platform)
-  if (!p) return 0
-  return metric === 'today' ? p.today_actual_cost ?? 0 : p.total_actual_cost ?? 0
-}
-
-// 在 server-side 排序结果之上叠加用量列的本地排序；无 usageSort 时直接透传原数组。
-// 稳定排序：等值按原 index 保序，避免拉取新用量数据时表行抖动。
-const sortedUsers = computed(() => {
-  const s = usageSort.value
-  if (!s) return users.value
-  return [...users.value]
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => {
-      const av = getUsageValue(a.row.id, s.key, s.metric)
-      const bv = getUsageValue(b.row.id, s.key, s.metric)
-      if (av !== bv) return s.order === 'asc' ? av - bv : bv - av
-      return a.index - b.index
-    })
-    .map((x) => x.row)
-})
 
 const {
   selectedIds,
@@ -1351,7 +1329,7 @@ const {
   clear: clearSelection,
   removeMany: removeSelectedIds
 } = useTableSelection<AdminUser>({
-  rows: sortedUsers,
+  rows: users,
   getId: (user) => user.id
 })
 
@@ -1398,6 +1376,18 @@ const closePlatformQuotaModal = () => {
 let abortController: AbortController | null = null
 let secondaryDataSeq = 0
 
+const loadUserAttributeValues = async (userIds: number[], signal?: AbortSignal, expectedSeq = secondaryDataSeq) => {
+  if (!userIds.length || !hasVisibleAttributeColumns.value) return
+  try {
+    const attrResponse = await adminAPI.userAttributes.getBatchUserAttributes(userIds)
+    if (!usersViewActive || signal?.aborted || expectedSeq !== secondaryDataSeq) return
+    userAttributeValues.value = attrResponse.attributes
+  } catch (e) {
+    if (!usersViewActive || signal?.aborted || expectedSeq !== secondaryDataSeq) return
+    console.error('Failed to load user attribute values:', e)
+  }
+}
+
 const loadUsersSecondaryData = async (
   userIds: number[],
   signal?: AbortSignal,
@@ -1424,19 +1414,7 @@ const loadUsersSecondaryData = async (
   }
 
   if (attributeDefinitions.value.length > 0 && hasVisibleAttributeColumns.value) {
-    tasks.push(
-      (async () => {
-        try {
-          const attrResponse = await adminAPI.userAttributes.getBatchUserAttributes(userIds)
-          if (signal?.aborted) return
-          if (typeof expectedSeq === 'number' && expectedSeq !== secondaryDataSeq) return
-          userAttributeValues.value = attrResponse.attributes
-        } catch (e) {
-          if (signal?.aborted) return
-          console.error('Failed to load user attribute values:', e)
-        }
-      })()
-    )
+    tasks.push(loadUserAttributeValues(userIds, signal, expectedSeq))
   }
 
   if (hasVisiblePlatformQuotaColumn.value) {
@@ -1476,10 +1454,11 @@ const loadUsersSecondaryData = async (
 }
 
 const refreshCurrentPageSecondaryData = () => {
+  if (!usersViewActive || loading.value) return
   const userIds = users.value.map((u) => u.id)
   if (userIds.length === 0) return
   const seq = ++secondaryDataSeq
-  void loadUsersSecondaryData(userIds, undefined, seq)
+  void loadUsersSecondaryData(userIds, abortController?.signal, seq)
 }
 
 // Action Menu State
@@ -1600,32 +1579,79 @@ const getDaysRemaining = (expiresAt: string): number => {
   return Math.ceil(diffMs / (1000 * 60 * 60 * 24))
 }
 
+let attributeDefinitionsSeq = 0
 const loadAttributeDefinitions = async () => {
+  const seq = ++attributeDefinitionsSeq
   try {
-    attributeDefinitions.value = await adminAPI.userAttributes.listEnabledDefinitions()
+    const definitions = await adminAPI.userAttributes.listEnabledDefinitions()
+    if (!usersViewActive || seq !== attributeDefinitionsSeq) return
+    attributeDefinitions.value = definitions
+    if (!loading.value) {
+      void loadUserAttributeValues(users.value.map(user => user.id), abortController?.signal)
+    }
   } catch (e) {
     console.error('Failed to load attribute definitions:', e)
   }
 }
 
 // Handle attributes modal close - reload definitions and users
-const handleAttributesModalClose = async () => {
+const handleAttributesModalClose = () => {
   showAttributesModal.value = false
-  await loadAttributeDefinitions()
-  loadUsers()
+  void loadAttributeDefinitions()
+  void loadUsers()
 }
 
 let usersViewActive = true
-let lastUsersLoadAt = 0
+const liveUsageNow = ref(Date.now())
+let liveUsageController: AbortController | null = null
+let usersLoadSeq = 0
+
+const displayConcurrency = (user: AdminUser): number | null => {
+  if (!user.live_usage) return user.concurrency_available === false ? null : user.current_concurrency ?? null
+  const sample = user.live_usage.concurrency
+  return sample.sampled_at && liveUsageNow.value - Date.parse(sample.sampled_at) < 60_000 ? sample.value : null
+}
+
+const refreshLiveUsage = async () => {
+  liveUsageNow.value = Date.now()
+  if (!usersViewActive || document.hidden || (hiddenColumns.has('live_usage') && hiddenColumns.has('concurrency')) || loading.value || liveUsageController) return
+  const ids = users.value.map(user => user.id)
+  if (!ids.length) return
+  const seq = usersLoadSeq
+  const controller = new AbortController()
+  liveUsageController = controller
+  try {
+    const { snapshots } = await adminAPI.users.getLiveUsage(ids, controller.signal)
+    if (controller.signal.aborted || seq !== usersLoadSeq || !usersViewActive) return
+    users.value = users.value.map(user => {
+      const sample = snapshots[user.id]
+      return sample ? {
+        ...user, live_usage: sample,
+        current_concurrency: sample.concurrency.value ?? 0,
+        concurrency_available: sample.concurrency.value != null,
+        current_rpm: sample.rpm.value
+      } : user
+    })
+  } catch {
+    // Retain dated samples; the cell expires them even if this endpoint fails.
+  } finally {
+    if (liveUsageController === controller) liveUsageController = null
+  }
+}
 let liveUsageTimer: ReturnType<typeof setInterval> | undefined
 
 const loadUsers = async () => {
-  lastUsersLoadAt = Date.now()
+  if (!usersViewActive) return
+  usersLoadSeq++
+  secondaryDataSeq++
+  liveUsageController?.abort()
+  liveUsageController = null
   abortController?.abort()
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
   loading.value = true
+  listError.value = ''
   try {
     // Build attribute filters from active filters
     const attrFilters: Record<number, string> = {}
@@ -1647,8 +1673,8 @@ const loadUsers = async () => {
         attributes: Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
         // 始终请求 subscriptions：列隐藏时仍需用于 UserPlatformQuotaModal 的 active-subscription 警示 banner
         include_subscriptions: true,
-        sort_by: sortState.sort_by,
-        sort_order: sortState.sort_order
+        sort_by: usageSort.value ? `${usageSort.value.key}_${usageSort.value.metric}` : sortState.sort_by,
+        sort_order: usageSort.value?.order ?? sortState.sort_order
       },
       { signal }
     )
@@ -1666,24 +1692,33 @@ const loadUsers = async () => {
     if (response.items.length > 0) {
       const userIds = response.items.map((u) => u.id)
       const seq = ++secondaryDataSeq
-      window.setTimeout(() => {
-        if (signal.aborted || seq !== secondaryDataSeq) return
-        void loadUsersSecondaryData(userIds, signal, seq)
-      }, 50)
+      void loadUsersSecondaryData(userIds, signal, seq)
     }
   } catch (error: any) {
+    if (signal.aborted) return
     const errorInfo = error as { name?: string; code?: string }
     if (errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
       return
     }
     const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
+    listError.value = message
     appStore.showError(message)
     console.error('Error loading users:', error)
   } finally {
     if (abortController === currentAbortController) {
       loading.value = false
+      void refreshLiveUsage()
     }
   }
+}
+
+const handleBalanceSuccess = (updatedUser: AdminUser) => {
+  // Use the server's committed balance, never a local arithmetic estimate.
+  // The reload aborts any older list response that could undo this update.
+  users.value = users.value.map(user => user.id === updatedUser.id
+    ? { ...user, balance: updatedUser.balance, updated_at: updatedUser.updated_at }
+    : user)
+  void loadUsers()
 }
 
 const handleBulkLimitsSuccess = async () => {
@@ -1926,17 +1961,14 @@ const handleScroll = () => {
   closeActionMenu()
 }
 
-onMounted(async () => {
-  await loadAttributeDefinitions()
-  if (!usersViewActive) return
+onMounted(() => {
   loadSavedFilters()
   loadSavedColumns()
-  loadUsers()
+  void loadUsers()
+  void loadAttributeDefinitions()
   liveUsageTimer = setInterval(() => {
-    if (document.hidden || hiddenColumns.has('live_usage') || loading.value) return
-    if (Date.now() - lastUsersLoadAt < 60_000) return
-    void loadUsers()
-  }, 60_000)
+    void refreshLiveUsage()
+  }, 5_000)
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()
   }
@@ -1949,7 +1981,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   usersViewActive = false
+  secondaryDataSeq++
   clearInterval(liveUsageTimer)
+  liveUsageController?.abort()
   document.removeEventListener('click', handleClickOutside)
   window.removeEventListener('scroll', handleScroll, true)
   clearTimeout(searchTimeout)

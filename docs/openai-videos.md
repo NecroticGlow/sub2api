@@ -9,6 +9,33 @@ upstreams implementing this contract:
 | Get status | GET /v1/videos/{id} |
 | Download | GET /v1/videos/{id}/content |
 
+The gateway also accepts `POST /v1/videos/generations` for OpenAI groups, as
+well as `/videos` and `/videos/generations` without the `/v1` prefix. Both
+creation aliases use the same `videos` capability, model checks, task ownership
+and billing flow. They do not select the upstream creation path.
+
+For an upstream that creates through `/v1/videos/generations`, set the account's
+`credentials.openai_video_create_path` to `/v1/videos/generations` through the
+existing admin account API. This is an advanced API setting; there is no new
+account editor control. When updating credentials, preserve the account's
+other non-secret credential settings, including `openai_capabilities` and model
+mappings. The existing API preserves omitted secret fields such as `api_key`.
+
+Only `/v1/videos` and `/v1/videos/generations` are accepted. An absent, null or
+empty value retains `/v1/videos`; invalid values reject creation before any
+upstream request. Use a root or versioned Base URL (for example,
+`https://relay.example` or `https://relay.example/v1`), not the creation URL.
+Status and content always use `/v1/videos/{id}` and `/v1/videos/{id}/content`,
+including for jobs created through `/generations`. A later change to the
+creation setting does not change lookup paths for existing jobs. The gateway
+never retries a POST against another path to discover the upstream dialect.
+
+This setting applies to the OpenAI Videos adapter only. Grok, Seedance (Ark),
+MiniMax and Qwen's native video adapters retain their existing contracts.
+Compatible upstreams must still return a top-level string `id` and use
+`status: "completed"` for successful completion; this path setting does not
+translate other task response formats.
+
 1. Create an OpenAI **API Key** account. Set its Base URL and upstream key, and
    select **OpenAI Videos** under **Endpoint capabilities**. The capability is
    off by default. Use the root Base URL if the same account also has
@@ -35,3 +62,11 @@ once, using the existing video billing flow. A task that the client never
 queries or downloads is not observed for settlement. Submission timeouts should
 be checked upstream before retrying, since the upstream may have accepted the
 job.
+
+Seedance model names use 720p when no resolution is supplied. Models whose name
+contains a 480p, 720p, 1080p or 4k tier use that tier as their default. Explicit
+resolution, resolution_name and pixel size take precedence and must agree with
+each other; conflicting or unknown tiers are rejected before submission. Configure a
+4k tier in the group's or channel's video price card before offering 4K. The
+compatible task snapshot, deferred bill and usage record retain that tier.
+Legacy xAI resolution defaults and supported configuration tiers are unchanged.

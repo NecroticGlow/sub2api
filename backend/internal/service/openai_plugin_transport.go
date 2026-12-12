@@ -15,6 +15,20 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (result *http.Response, resultErr error) {
+	if account.RequireInitialProxy() {
+		if err := account.ValidateInitialProxy(); err != nil {
+			return nil, err
+		}
+		// Native turn-state belongs to this OAuth session. Keep the saved exit;
+		// it does not opt this request into the independent harvest route.
+		proxyURL = openAIAccountProxyURL(account)
+	}
+	if err := verifyDeepseekFileDestination(request.Context(), s.cache, account, request.URL); err != nil {
+		return nil, &deepseekDestinationError{err}
+	}
+	if _, ok := request.Context().Value(deepseekReferencesKey{}).(deepseekReferences); ok && (account.Platform == PlatformDeepseek || isDeepseekOfficialHost(request.URL.String())) {
+		request = request.WithContext(WithHTTPUpstreamRedirectsDisabled(request.Context()))
+	}
 	route, scoped := openAIRequestProxyFromContext(request.Context(), account.ID)
 	// A fresh admission snapshot may disable request routing after acquisition.
 	// Reject before send rather than bypassing the scope's cancellation/body fence.
@@ -31,7 +45,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			return nil, bindErr
 		}
 		proxyURL = route.proxy
-		defer func() { route.track(result) }()
+		callerCtx := request.Context()
+		defer func() {
+			route.complete(callerCtx, result, resultErr, nil)
+		}()
 		if s.codexTicketPinsEgress(request, account) || account.AuthConnectionID != "" {
 			return nil, errOpenAIRequestProxyUnavailable
 		}
@@ -126,7 +143,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			// Fast admission may have installed the ticket inside the upstream
 			// adapter. Capture the binding before observation can revoke it.
 			observedRequest := request
-			if result != nil && result.Request != nil && s.UnifiedAstraTicketsEnabled(request.Context()) && s.codexTicketRequestBound(result.Request, account) {
+			if result != nil && result.Request != nil && s.codexTicketRequestBound(result.Request, account) {
 				// Timing/fallback layers clone request headers before the routing
 				// adapter installs a newly acquired bundle. Observe the sent copy.
 				observedRequest = result.Request
@@ -164,6 +181,29 @@ func (s *AccountTestService) doOpenAIAccountTestUpstream(
 	body []byte,
 ) (result *http.Response, resultErr error) {
 	gateway := s.openaiGatewayService
+	if account.RequireInitialProxy() {
+		if err := account.ValidateInitialProxy(); err != nil {
+			return nil, err
+		}
+		proxyURL = openAIAccountProxyURL(account)
+	}
+	if gateway != nil && gateway.excelOAuthReauth != nil {
+		if err := gateway.excelOAuthReauth.validateAuthConnectionPolicy(request.Context(), account); err != nil {
+			return nil, err
+		}
+	}
+	if account.AuthConnectionID != "" {
+		if gateway == nil || gateway.excelOAuthReauth == nil {
+			return nil, fmt.Errorf("authorization connection service unavailable")
+		}
+		// Reuse the production final send fence after all preparation/waits;
+		// managed grants cannot enter legacy ticket or plugin restoration.
+		resp, err := gateway.doOpenAIUpstream(request, proxyURL, account)
+		if err == nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			_ = gateway.excelOAuthReauth.FailAuthConnection(request.Context(), account, resp.StatusCode)
+		}
+		return resp, err
+	}
 	if account.OpenAIRequestProxyEnabled() {
 		if account.AuthConnectionID != "" {
 			return nil, errOpenAIRequestProxyUnavailable
@@ -186,12 +226,7 @@ func (s *AccountTestService) doOpenAIAccountTestUpstream(
 		}
 		proxyURL = route.proxy
 		defer func() {
-			if resultErr != nil || result == nil || result.Body == nil {
-				release()
-				return
-			}
-			route.track(result)
-			result.Body = &openAIRequestProxyOwnedBody{ReadCloser: result.Body, finish: release}
+			route.complete(request.Context(), result, resultErr, release)
 		}()
 	}
 	model := extractOpenAICodexTicketModel(body)

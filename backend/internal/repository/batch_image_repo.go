@@ -252,8 +252,10 @@ WHERE batch_id = $1`, params.BatchID, params.ProviderJobName, params.ProviderInp
 func (r *batchImageRepository) RecordBatchImageJobSubmitFailure(ctx context.Context, batchID, code, message string, markFailed bool) error {
 	now := time.Now()
 	statusSQL := "status"
+	terminalGuard := ""
 	if markFailed {
 		statusSQL = "'failed'"
+		terminalGuard = " AND status NOT IN ('completed', 'failed', 'cancelled', 'output_deleted')"
 	}
 	_, err := r.sql.ExecContext(ctx, `
 UPDATE batch_image_jobs
@@ -263,7 +265,7 @@ SET status = `+statusSQL+`,
     finished_at = CASE WHEN `+statusSQL+` = 'failed' AND finished_at IS NULL THEN $4 ELSE finished_at END,
     updated_at = $4,
     version = version + 1
-WHERE batch_id = $1`, batchID, code, message, now)
+WHERE batch_id = $1`+terminalGuard, batchID, code, message, now)
 	if err != nil {
 		return err
 	}
@@ -750,7 +752,7 @@ INSERT INTO batch_image_jobs (
     batch_discount_multiplier, hold_multiplier, billable_unit_price, hold_unit_price,
     pricing_snapshot_version,
     currency, hold_id,
-    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at
+    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, team_id, agent_pricing
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9,
     $10, $11, $12, $13, $14,
@@ -760,7 +762,7 @@ INSERT INTO batch_image_jobs (
     $25, $26, $27, $28,
     $29,
     $30, $31,
-    $32, $33, $34, $35, $36, $37
+    $32, $33, $34, $35, $36, $37, $38, $39
 )
 RETURNING `+batchImageJobColumns,
 		params.BatchID, params.UserID, params.APIKeyID, params.AccountID, params.Provider, params.Model, params.TaskName, params.ParentBatchID, params.Status,
@@ -771,7 +773,7 @@ RETURNING `+batchImageJobColumns,
 		params.BatchDiscountMultiplier, params.HoldMultiplier, params.BillableUnitPrice, params.HoldUnitPrice,
 		params.PricingSnapshotVersion,
 		params.Currency, params.HoldID,
-		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt,
+		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.TeamID, batchImageAgentJSON(params.AgentPricing),
 	))
 }
 
@@ -827,12 +829,13 @@ currency, hold_id,
 idempotency_key, request_hash, manifest_hash,
 retry_count, version, session_id, output_expires_at, input_deleted_at, output_deleted_at, downloaded_at, user_deleted_at,
 last_error_code, last_error_message,
-created_at, updated_at, submitted_at, started_at, finished_at, settled_at`
+created_at, updated_at, submitted_at, started_at, finished_at, settled_at,team_id,agent_pricing`
 
 const batchImageJobSelectSQL = `SELECT ` + batchImageJobColumns + ` FROM batch_image_jobs`
 
 func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 	var job service.BatchImageJob
+	var agentJSON []byte
 	var apiKeyID, accountID sql.NullInt64
 	var providerJobName, providerInputRef, providerOutputRef, gcsInputURI, gcsOutputURI sql.NullString
 	var parentBatchID sql.NullString
@@ -856,11 +859,17 @@ func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 		&job.RetryCount, &job.Version, &sessionID, &outputExpiresAt, &inputDeletedAt, &outputDeletedAt, &downloadedAt, &userDeletedAt,
 		&lastErrorCode, &lastErrorMessage,
 		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt,
+		&job.TeamID, &agentJSON,
 	)
 	if err != nil {
 		return nil, err
 	}
 
+	if len(agentJSON) > 0 && string(agentJSON) != "null" {
+		if err := json.Unmarshal(agentJSON, &job.AgentPricing); err != nil {
+			return nil, err
+		}
+	}
 	job.APIKeyID = batchImageNullInt64Ptr(apiKeyID)
 	job.AccountID = batchImageNullInt64Ptr(accountID)
 	job.ProviderJobName = batchImageNullStringPtr(providerJobName)
@@ -986,3 +995,14 @@ func batchImageNullTimePtr(v sql.NullTime) *time.Time {
 }
 
 var _ service.BatchImageRepository = (*batchImageRepository)(nil)
+
+func batchImageAgentJSON(v *service.AgentBillingSnapshot) any {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return string(b)
+}

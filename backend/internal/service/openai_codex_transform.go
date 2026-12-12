@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -95,6 +96,22 @@ type codexTransformResult struct {
 	Error           error
 }
 
+// Per-attempt expectations for a protected HTTP continuation.
+type codexHTTPHistory struct {
+	nativeInputDigest  [32]byte
+	nativeInstructions string
+}
+
+var errCodexHistoryInputChanged = errors.New("protected input changed before Codex conversion")
+
+func openAIAgentRecoveryInputValueDigest(value any) [32]byte {
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return [32]byte{}
+	}
+	return sha256.Sum256(canonical)
+}
+
 type codexOAuthTransformOptions struct {
 	IsCodexCLI                          bool
 	IsCompact                           bool
@@ -102,6 +119,7 @@ type codexOAuthTransformOptions struct {
 	PreserveToolCallIDs                 bool
 	OmitPromotedSystemMessagesFromInput bool
 	PreserveReadableReplay              bool // explicitly prepared and digest-protected HTTP replay
+	protectedHistory                    *codexHTTPHistory
 	// ResponsesLite selects where an injected hosted tool is declared.
 	ResponsesLite bool
 }
@@ -249,6 +267,13 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	if normalizeCodexTools(reqBody) {
 		result.Modified = true
 	}
+	// Only advance the protected input digest across the two native conversions
+	// below. All earlier builders must still match the account's frozen input.
+	history := opts.protectedHistory
+	if history != nil && openAIAgentRecoveryInputValueDigest(reqBody["input"]) != history.nativeInputDigest {
+		result.Error = errCodexHistoryInputChanged
+		return result
+	}
 	// Collect aliases only after prompt/functions/function_call compatibility
 	// has produced the final Responses protocol nodes. Otherwise references
 	// introduced by those migrations can retain the reserved name.
@@ -260,6 +285,15 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	result.ToolNameReverse = toolNameReverse
 	if toolNamesChanged {
 		result.Modified = true
+	}
+	// ChatGPT requires system guidance in instructions. Protected history
+	// also keeps the entire message, including non-text fields, as developer.
+	promoted := extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput && history == nil)
+	if promoted {
+		result.Modified = true
+	}
+	if history != nil && (promoted || toolNamesChanged) {
+		history.nativeInputDigest = openAIAgentRecoveryInputValueDigest(reqBody["input"])
 	}
 	if normalizeCodexToolChoice(reqBody) {
 		result.Modified = true
@@ -273,21 +307,15 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		}
 	}
 
-	// ChatGPT internal Codex endpoint does not accept role:"system".
-	// Mirror its text into instructions because Codex OAuth requires it. Some
-	// callers must also keep the guidance in input as developer (notably
-	// Responses JSON object mode), while Chat Completions compatibility can
-	// omit text-only messages after promoting them losslessly.
-	if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
-		result.Modified = true
-	}
-
 	// instructions 处理逻辑：根据是否是 Codex CLI 分别调用不同方法
 	if !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
 		result.Modified = true
 	}
 	if isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
 		result.Modified = true
+	}
+	if history != nil && promoted {
+		history.nativeInstructions, _ = reqBody["instructions"].(string)
 	}
 	// gpt-5.3-codex-spark rejects the image_generation tool upstream (HTTP 400,
 	// param=tools); Codex CLI advertises it by default, so strip it for spark.
@@ -453,6 +481,16 @@ func codexToolsContainFunctionName(rawTools any, name string) bool {
 	return false
 }
 
+// Responses also accepts messages with an omitted type. Roles only belong to
+// messages; another item carrying role metadata must never supply instructions.
+func codexInputMessageRole(item map[string]any) string {
+	if kind, present := item["type"]; present && kind != "message" {
+		return ""
+	}
+	role, _ := item["role"].(string)
+	return role
+}
+
 func normalizeCodexToolRoleMessages(input []any) ([]any, bool) {
 	if len(input) == 0 {
 		return input, false
@@ -466,8 +504,7 @@ func normalizeCodexToolRoleMessages(input []any) ([]any, bool) {
 			normalized = append(normalized, item)
 			continue
 		}
-		role, _ := m["role"].(string)
-		if strings.TrimSpace(role) != "tool" {
+		if strings.TrimSpace(codexInputMessageRole(m)) != "tool" {
 			normalized = append(normalized, item)
 			continue
 		}
@@ -1311,7 +1348,7 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 	modified := false
 	for _, item := range input {
 		m, ok := item.(map[string]any)
-		if !ok || m["role"] != "system" {
+		if !ok || codexInputMessageRole(m) != "system" {
 			filteredInput = append(filteredInput, item)
 			continue
 		}
@@ -1371,6 +1408,13 @@ func extractLosslessTextFromContent(content any) (string, bool) {
 			if !ok {
 				return "", false
 			}
+			// Cache breakpoints and other block metadata cannot be represented
+			// by an instructions string. Keep the original developer block.
+			for key := range m {
+				if key != "type" && key != "text" {
+					return "", false
+				}
+			}
 			_, _ = b.WriteString(text)
 		}
 		return b.String(), true
@@ -1390,8 +1434,7 @@ func extractPromptLikeInstructionsFromInput(reqBody map[string]any) string {
 		if !ok {
 			continue
 		}
-		role, _ := m["role"].(string)
-		switch role {
+		switch codexInputMessageRole(m) {
 		case "developer", "system":
 			if text := strings.TrimSpace(extractTextFromContent(m["content"])); text != "" {
 				texts = append(texts, text)
@@ -1705,6 +1748,10 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 		// neither reasoning nor tool calls, they flow through the generic path
 		// below (id stripped when !PreserveReferences, encrypted_content
 		// preserved either way), which is safe and needs no special-casing.
+		if isStandaloneResponseInputMap(m) {
+			filtered = append(filtered, item)
+			continue
+		}
 		if typ == "reasoning" {
 			newItem := make(map[string]any, len(m))
 			for key, value := range m {
@@ -1773,20 +1820,22 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 		}
 
 		if isCodexToolCallItemType(typ) {
-			callID, ok := m["call_id"].(string)
-			if !ok || strings.TrimSpace(callID) == "" {
-				if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
-					callID = id
-					ensureCopy()
-					newItem["call_id"] = callID
+			if !isCodexExternalMessageOutputMap(m, typ) {
+				callID, ok := m["call_id"].(string)
+				if !ok || strings.TrimSpace(callID) == "" {
+					if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
+						callID = id
+						ensureCopy()
+						newItem["call_id"] = callID
+					}
 				}
-			}
 
-			if callID != "" {
-				fixedCallID := fixCallIDPrefix(callID)
-				if fixedCallID != callID {
-					ensureCopy()
-					newItem["call_id"] = fixedCallID
+				if callID != "" {
+					fixedCallID := fixCallIDPrefix(callID)
+					if fixedCallID != callID {
+						ensureCopy()
+						newItem["call_id"] = fixedCallID
+					}
 				}
 			}
 		}
@@ -1833,6 +1882,24 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 		filtered = append(filtered, newItem)
 	}
 	return filtered
+}
+
+// isCodexExternalMessageOutputMap 识别 Codex ExternalMessage 形态的 standalone
+// function_call_output（无 call_id 或空白 call_id，且带有非空字符串 name）。
+// 这类项不是工具调用回执，不能把其 id 提升为 call_id，否则 OAuth 路径的孤儿清理会把它静默丢弃，
+// WSv2 路径也会因伪造出无对应 function_call 的 call_id 触发上游 400。
+func isCodexExternalMessageOutputMap(item map[string]any, typ string) bool {
+	if !strings.EqualFold(strings.TrimSpace(typ), "function_call_output") {
+		return false
+	}
+	if callIDVal, exists := item["call_id"]; exists {
+		callID, ok := callIDVal.(string)
+		if !ok || strings.TrimSpace(callID) != "" {
+			return false
+		}
+	}
+	name, ok := item["name"].(string)
+	return ok && strings.TrimSpace(name) != ""
 }
 
 func isCodexToolCallItemType(typ string) bool {

@@ -84,6 +84,7 @@ func writeOpenCodeUnsupportedModelError(c *gin.Context, isAnthropic bool, model 
 		if isAnthropic {
 			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", msg)
 		} else {
+			MarkResponseCommitted(c)
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": gin.H{
 					"type":    "invalid_request_error",
@@ -361,7 +362,7 @@ func (a *Account) IsOpenCodeGoPlan() bool {
 }
 
 func (a *Account) IsMultiProtocolAPIKey() bool {
-	return a != nil && IsMultiProtocolAPIKeyProvider(a.Platform)
+	return a != nil && (IsMultiProtocolAPIKeyProvider(a.Platform) || a.UsesGeminiUpstreamBridge())
 }
 
 // openCodeGoQuotaURL 根据 base_url 解析 OpenCode Go 额度端点。

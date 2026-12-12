@@ -21,10 +21,11 @@ const (
 	forbiddenTypeForbidden  = "forbidden"
 
 	// 机器可读的错误码
-	errorCodeForbidden       = "forbidden"
-	errorCodeUnauthenticated = "unauthenticated"
-	errorCodeRateLimited     = "rate_limited"
-	errorCodeNetworkError    = "network_error"
+	errorCodeForbidden          = "forbidden"
+	errorCodeUnauthenticated    = "unauthenticated"
+	errorCodeAccessTokenExpired = "access_token_expired"
+	errorCodeRateLimited        = "rate_limited"
+	errorCodeNetworkError       = "network_error"
 )
 
 // AntigravityQuotaFetcher 从 Antigravity API 获取额度
@@ -160,7 +161,7 @@ func (f *AntigravityQuotaFetcher) buildUsageInfo(modelsResp *antigravity.FetchAv
 		}
 
 		// remainingFraction 是剩余比例 (0.0-1.0)，转换为使用率百分比
-		utilization := int((1.0 - modelInfo.QuotaInfo.RemainingFraction) * 100)
+		utilization := (1.0 - modelInfo.QuotaInfo.RemainingFraction) * 100
 		resetTime := antigravityQuotaResetTime(modelInfo.QuotaInfo)
 
 		info.AntigravityQuota[modelName] = &AntigravityModelQuota{
@@ -235,6 +236,13 @@ func antigravityQuotaResetTime(quota *antigravity.ModelQuotaInfo) string {
 
 // GetProxyURL 获取账户的代理 URL
 func (f *AntigravityQuotaFetcher) GetProxyURL(ctx context.Context, account *Account) string {
+	if account.RequireInitialProxy() {
+		raw, err := resolveInitialProxy(ctx, account, f.proxyRepo)
+		if err != nil {
+			return blockedInitialProxyURL
+		}
+		return raw
+	}
 	if account.ProxyID == nil || f.proxyRepo == nil {
 		return ""
 	}

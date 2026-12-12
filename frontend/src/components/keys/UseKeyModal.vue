@@ -292,6 +292,7 @@ interface Props {
   platform: GroupPlatform | null
   siteName?: string
   allowMessagesDispatch?: boolean
+  initialClient?: string
 }
 
 interface Emits {
@@ -517,6 +518,13 @@ const clientTabs = computed((): TabConfig[] => {
       ]
   }
 })
+
+// The hub requests a tab, but the existing platform capability list remains authoritative.
+watch([() => props.initialClient, () => props.show, clientTabs], () => {
+  if (props.show && props.initialClient && clientTabs.value.some(tab => tab.id === props.initialClient)) {
+    activeClientTab.value = props.initialClient
+  }
+}, { immediate: true })
 
 // Shell tabs (3 types for environment variable based configs)
 const shellTabs: TabConfig[] = [
@@ -825,6 +833,11 @@ const currentFiles = computed((): FileConfig[] => {
         return generateRoutedCodexFiles(apiBase, apiKey, 'composite')
       }
       return generateAnthropicFiles(baseRoot, apiKey)
+    case 'ollama_cloud':
+      if (activeClientTab.value === 'codex') {
+        return generateRoutedCodexFiles(apiBase, apiKey, 'ollama_cloud')
+      }
+      return generateAnthropicFiles(baseRoot, apiKey)
     default:
       if (activeClientTab.value === 'codex' && props.platform) {
         return generateRoutedCodexFiles(apiBase, apiKey, props.platform)
@@ -1041,6 +1054,8 @@ model = "${modelToml}"
 review_model = "${modelToml}"
 service_tier = "fast"
 ${reasoningEffortLine}${codexLocalCatalogToml.value}
+[sandbox_workspace_write]
+network_access = true
 
 [model_providers.OpenAI]
 name = "${providerName}"
@@ -1317,6 +1332,7 @@ function generateRoutedCodexFiles(
     deepseek: 'deepseek-v4-pro',
     minimax: 'MiniMax-M3',
     opencode_go: 'glm-5.3',
+    ollama_cloud: 'gpt-oss:120b',
     composite: OPENAI_CODEX_MODEL
   }
   const preferredModel = preferredModels[platform] || ''
@@ -1336,6 +1352,7 @@ function generateRoutedCodexFiles(
     command_code: 'Command Code',
     cline: 'Cline',
     mistral: 'Mistral',
+    ollama_cloud: 'Ollama Cloud',
     composite: 'Composite'
   }
   const label = labels[platform]

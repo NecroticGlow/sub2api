@@ -1,4 +1,5 @@
 import { defineComponent } from 'vue'
+import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -76,6 +77,7 @@ function mountDialog() {
   return mount(MonitorFormDialog, {
     props: { show: true, monitor: null },
     global: {
+      plugins: [createPinia()],
       stubs: {
         BaseDialog: BaseDialogStub,
         Toggle: true,
@@ -100,8 +102,11 @@ describe('channel monitor Grok provider', () => {
     await flushPromises()
 
     expect(PROVIDERS).toContain(PROVIDER_GROK)
+    // Provider grid mirrors the full backend oneof list (migration 239 CHECK):
+    // openai/anthropic/gemini/grok/antigravity/kimi/zhipu/deepseek/minimax/
+    // opencode_go/ollama_cloud.
     const providerButtons = wrapper.findAll('[data-testid^="monitor-provider-"]')
-    expect(providerButtons).toHaveLength(10)
+    expect(providerButtons).toHaveLength(11)
     expect(providerButtons[0].element.parentElement?.className).toContain('grid-cols-2')
     expect(providerButtons[0].element.parentElement?.className).toContain('sm:grid-cols-4')
 

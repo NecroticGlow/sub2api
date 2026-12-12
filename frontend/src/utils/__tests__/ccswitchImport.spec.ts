@@ -110,7 +110,27 @@ describe('ccswitchImport utils', () => {
     expect(embedded.config.match(/^service_tier = /gm)).toHaveLength(1)
     expect(embedded.config).toContain(`base_url = "${CC_SWITCH_PROVIDER_API_BASE_URL}"`)
     expect(embedded.config).toContain('model_catalog_url = "https://wanwuplus.com/v1/models"')
+    expect(embedded.config).toMatch(/^requires_openai_auth = false$/m)
+    expect(embedded.config).toContain(`experimental_bearer_token = "${baseInput.apiKey}"`)
     expect(atob(params.get('usageScript') || '')).toBe(baseInput.usageScript)
+    expect(embedded.config).not.toContain("supports_websockets")
+    expect(embedded.config).not.toContain("[features]")
+  })
+
+  it('encodes embedded Codex configuration as UTF-8 and escapes TOML strings', () => {
+    const apiKey = 'sk-"test\\key'
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput,
+      apiKey,
+      homepage: 'https://example.com/网关',
+      platform: 'openai',
+      app: 'codex'
+    }))
+    const bytes = Uint8Array.from(atob(params.get('config') || ''), (char) => char.charCodeAt(0))
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as { config: string }
+    expect(payload.config).toContain('base_url = "https://wanwuplus.com"')
+    expect(payload.config).toContain(`experimental_bearer_token = ${JSON.stringify(apiKey)}`)
+    expect(params.get('apiKey')).toBe(apiKey)
   })
 
   it('imports Grok Build with one /v1 suffix on the fixed API endpoint', () => {

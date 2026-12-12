@@ -30,6 +30,9 @@ import (
 //
 // Grok 在 Responses / Chat Completions 入口有专属链路，须在调用本函数前分流。
 func resolveUpstreamProtocol(account *Account, inbound, model string, catalog []string) string {
+	if account.UsesGeminiUpstreamBridge() {
+		return account.resolveGeminiUpstreamProtocol(inbound)
+	}
 	if account.routesByModel() {
 		return account.resolveModelRoutedProtocolFor(model, inbound, catalog)
 	}
@@ -119,14 +122,17 @@ func upstreamRoutingModel(account *Account, body []byte, defaultMappedModel stri
 
 // convertResponsesShapedChatBody 把发到 /v1/chat/completions 的 Responses 形状
 // 请求体（Cursor 兼容）转换为 Chat Completions 请求体。
-func (s *OpenAIGatewayService) convertResponsesShapedChatBody(body []byte) ([]byte, error) {
+func (s *OpenAIGatewayService) convertResponsesShapedChatBody(body []byte, account *Account) ([]byte, error) {
 	var responsesReq apicompat.ResponsesRequest
 	if err := json.Unmarshal(body, &responsesReq); err != nil {
 		return nil, fmt.Errorf("parse responses-shaped chat completions request: %w", err)
 	}
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(
 		&responsesReq,
-		&apicompat.ResponsesToChatOptions{ReasoningContentByID: s.reasoningContentByID},
+		&apicompat.ResponsesToChatOptions{
+			ReasoningContentByID: s.reasoningContentByID,
+			PreserveFileIDs:      supportsDeepSeekFileIDs(account),
+		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("convert responses-shaped chat completions request: %w", err)

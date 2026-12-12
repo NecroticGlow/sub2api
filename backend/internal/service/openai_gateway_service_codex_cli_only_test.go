@@ -317,6 +317,35 @@ func TestIsOpenAITransientProcessingError(t *testing.T) {
 		[]byte(`{"error":{"message":"An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID req_123 in your message."}}`),
 	))
 
+	// 兼容型上游按账号拒绝请求形态时回的通用文案：同一份请求换账号可成功，
+	// 应触发账号级切换而不是直接判失败。
+	require.True(t, isOpenAITransientProcessingError(
+		http.StatusBadRequest,
+		"",
+		[]byte(`{"error":{"code":"invalid_request","message":"The request could not be processed. Please check the request parameters.","type":"invalid_request_error"}}`),
+	))
+
+	// 中转型上游自身后端不可用时回的裸 400：没有 request id、没有 detail，
+	// 同一份请求换账号通常可成功，必须触发账号级切换。
+	require.True(t, isOpenAITransientProcessingError(
+		http.StatusBadRequest,
+		"Upstream request failed",
+		[]byte(`{"error":{"code":"upstream_error","message":"Upstream request failed","type":"invalid_request_error"}}`),
+	))
+	require.True(t, isOpenAITransientProcessingError(
+		http.StatusBadRequest,
+		"",
+		[]byte(`{"error":{"code":"upstream_error","message":"Upstream request failed","type":"invalid_request_error"}}`),
+	))
+
+	// 只有 error.code=upstream_error 才认定为上游自身故障。真正的参数错误
+	// 即使文案里出现同样字样也不能切换，否则会在所有账号上循环重试。
+	require.False(t, isOpenAITransientProcessingError(
+		http.StatusBadRequest,
+		"",
+		[]byte(`{"error":{"code":"invalid_request_error","message":"Upstream request failed"}}`),
+	))
+
 	require.False(t, isOpenAITransientProcessingError(
 		http.StatusBadRequest,
 		"Missing required parameter: 'instructions'",

@@ -151,6 +151,9 @@ simple_mode:
   # 仅控制简易模式启动时补齐默认分组；false 不删除已有分组，不改变运行时自动绑定或管理员并发设置。
   # 环境变量：SIMPLE_MODE_AUTO_CREATE_DEFAULT_GROUPS
   auto_create_default_groups: true
+  # 简易模式按 API Key 分组选账号。开启后，未绑定分组的 Key 只可使用未分组账号。
+  # Set SIMPLE_MODE_GROUP_ISOLATION=true to opt into group-scoped scheduling.
+  group_isolation: false
 
 # Enforce API-key 5h/1d/7d spending windows in simple mode; other billing stays disabled.
 simple_mode_key_rate_limit_enabled: false
@@ -166,6 +169,19 @@ cors:
   # Allow credentials (cookies/authorization headers). Cannot be used with "*".
   # 允许携带凭证（cookies/授权头）。不能与 "*" 通配符同时使用。
   allow_credentials: true
+
+# =============================================================================
+# MCP OAuth Configuration / MCP OAuth 配置
+# =============================================================================
+mcp:
+  # Canonical public MCP endpoint, e.g. https://example.com/api/v1/mcp.
+  # 固定的 MCP 对外地址，例如 https://example.com/api/v1/mcp。
+  # Leave empty to keep the management MCP and its OAuth endpoints disabled (default).
+  # 留空则关闭 MCP 及其 OAuth 接口（默认），不会回落到前端地址或请求中的 Host。
+  # HTTPS is required except localhost/loopback development; site-root /api/v1/mcp path, no trailing slash.
+  # 除 localhost/回环 IP 开发环境外必须使用 HTTPS；路径固定为站点根下的 /api/v1/mcp，末尾不加斜杠。
+  # Environment / 环境变量: MCP_PUBLIC_URL
+  public_url: ""
 
 # =============================================================================
 # Security Configuration
@@ -283,12 +299,29 @@ gateway:
     #     region: us
     # Inject SUB2API_EGRESS_US_PROXY_URL via Secret/EnvironmentFile, for example
     # socks5h://127.0.0.1:11080 (SSH SOCKS tunnel terminating on a US host).
+  # Set true to allow text_recognition and rich_layout_recognition uploads. DeepSeek charges
+  # the upstream account per page. The gateway neither reserves nor charges user balance for files.
+  allow_unbilled_deepseek_document_parsing: false
+  # Per-user cumulative file quota, shared across API Keys, accounts and file formats.
+  # Existing live records count. Zero/unset uses defaults; negative values are invalid.
+  deepseek_file_max_count: 100
+  deepseek_file_max_bytes: 1073741824 # 1 GiB
+  # See docs/deepseek-file-quota.md for ambiguous uploads and rollback constraints.
+  # Upgrade from the original DeepSeek Files PR: re-upload files with legacy
+  # bindings. Those Redis values retained only user ID, account ID and platform.
+  # They contain no original host or storage namespace. Looking up the same
+  # file ID on today's account URL cannot establish which upstream issued it.
   # Minimum max_output_tokens when converting Chat Completions or Anthropic requests to Responses (minimum 16, default 128)
   # Chat Completions 或 Anthropic 请求转换为 Responses 时的最小 max_output_tokens（最小 16，默认 128）
   min_output_tokens: 128
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
+  # Upstream hosts whose replayable JSON request bodies are gzip-compressed.
+  # Empty disables the feature. Exact hosts and "*.example.com" wildcards are supported.
+  # 需要 gzip 压缩上游 JSON 请求体的主机白名单（空=关闭）。
+  # 支持精确主机名和 "*.example.com" 通配。
+  upstream_gzip_request_hosts: []
   # OpenAI/Codex upstream response header timeout (seconds; default 0=disabled; positive values opt in)
   # OpenAI/Codex 等待上游响应头超时时间（秒；默认 0=禁用，显式配置正数以启用）
   # Saved admin enabled/disabled settings and seconds override this default.
@@ -305,6 +338,12 @@ gateway:
   # Takes precedence over owner opt-out, 400/409 history rebuild and lossy restart.
   # See docs/openai-legacy-compatibility.md; restart all traffic-serving nodes together.
   openai_legacy_compatibility_mode: false
+  # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
+  # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
+  # Errors/Ops and bounded request failover remain; HTTP 401/403/429, quota/model limits,
+  # stream timeouts and token-refresh cooldowns are unchanged. Existing cooldowns and admin pauses are not cleared.
+  # With shared egress still broken, later requests retry it: this does not repair DNS/proxies or guarantee faster models.
+  disable_openai_transport_error_cooldown: false
   # Grok text Responses first-byte timeout (seconds, 0=disabled; default 120)
   # Grok 文本 Responses 首字节超时时间（秒，0=禁用；默认 120）
   grok_response_header_timeout: 120
@@ -332,6 +371,11 @@ gateway:
   # Unset: 1/4 of min(RAM, cgroup limit, GOMEMLIMIT), at least 1 GiB.
   # 显式值含 0 保留；0 禁用。未设置时按内存自动计算；参见 EDGE_SECURITY.md。
   # request_body_memory_budget_bytes: 1073741824
+  # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
+  # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
+  # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.
+  # 需低于反向代理的 `client_body_timeout`，确保客户端看到的是应用返回的结构化 408。
+  # request_body_read_timeout_seconds / downstream_write_timeout_seconds are not available in this fork.
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432
@@ -653,6 +697,15 @@ gateway:
   # 30 秒。仅作用于普通共享 Redis 实现；account/user 槽位、Live 租约及
   # regional authority 不受影响。
   api_key_slot_ttl_seconds: 0
+  # On Antigravity Gemini Chat Completions and Responses streams, let the upstream decide
+  # whether to return thought summaries. Long silent thinking periods may hit the stream timeout.
+  # 让上游决定是否返回思考摘要。长时间没有数据的思考阶段可能触发流超时。
+  # Env: GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS
+  antigravity_gemini_omit_include_thoughts: false
+  # Antigravity cooldown (minutes) after a 429 that carries no reset time.
+  # GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS, when set to a positive value, overrides it in seconds.
+  # Antigravity 上游 429 未带重置时间时的冷却分钟数；环境变量 GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS 为正数时按秒覆盖。
+  antigravity_fallback_cooldown_minutes: 1
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
@@ -710,6 +763,9 @@ gateway:
   # Max bytes to log from upstream error body
   # 记录上游错误响应体的最大字节数
   log_upstream_error_body_max_bytes: 2048
+  # Cap for the downstream Retry-After header in seconds (default: 300)
+  # 下发 Retry-After 的最大秒数，避免客户端按超长上游恢复时间长时间挂起（默认：300）
+  retry_after_max_seconds: 300
   # Auto inject anthropic-beta header for API-key accounts when needed (default: off)
   # 需要时自动为 API-key 账户注入 anthropic-beta 头（默认：关闭）
   inject_beta_for_apikey: false
@@ -1032,6 +1088,9 @@ concurrency:
 # 数据库配置 (PostgreSQL)
 # =============================================================================
 database:
+  # apply 保持启动自动迁移；validate 只读检查迁移历史后再启动业务。
+  # 独立迁移/多节点示例：docs/DATABASE_MIGRATIONS.md
+  migration_mode: "apply"
   # Database host address
   # 数据库主机地址
   host: "localhost"
@@ -1347,6 +1406,12 @@ billing:
   # 用户无在途请求时始终放行（与旧行为一致）；估算失败/Redis 不可用时 fail-open。
   inflight_reservation:
     enabled: true
+    # Opt-in incremental totals. Drain ALL legacy writers sharing Redis first.
+    # Every new writer must use the same epoch. Empty keeps legacy summation.
+    # After any legacy rollback, use a NEW epoch before enabling again.
+    # 原子切换全部共享 Redis 写入节点后启用；同集群使用相同标记。
+    # 回滚旧版后再次启用必须换新标记，禁止新旧求和模式混跑。
+    aggregation_epoch: ""
     # Reservation TTL. Renewed every ttl/3 while the request is running; after the
     # handler returns it is held (not renewed) until the async billing task has
     # deducted the cached balance, so a stuck billing task frees it after at most one TTL.

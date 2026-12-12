@@ -128,6 +128,9 @@ func (s *OpenAIGatewayService) TryRebuildOpenAI409History(ctx context.Context, c
 	request := openAIAgentRecoveryFromContext(next)
 	// Preserve the sanitized input at the actual send and reuse the existing
 	// native HTTP delivery fence and no-replay gates. Old owner records stay put.
+	if hasDeepSeekCatalog(clean) {
+		next = context.WithValue(next, deepSeekFrozenCatalogKey{}, true)
+	}
 	request.omittedHistory = true
 	request.inputDigest = openAIAgentRecoveryInputDigest(clean)
 	request.replayControlsDigest = openAI409ControlsDigest(clean)
@@ -233,7 +236,12 @@ func openAI409ReadableText(value gjson.Result) bool {
 }
 
 func openAI409HasReadableIntent(body []byte) bool {
-	input := gjson.GetBytes(body, "input")
+	return openAI409InputHasReadableIntent(body, gjson.GetBytes(body, "input"))
+}
+
+// The input must belong to this exact, unchanged body. Keep instructions lazy:
+// a string input still returns before considering an instructions-only task.
+func openAI409InputHasReadableIntent(body []byte, input gjson.Result) bool {
 	if input.Type == gjson.String {
 		return openAI409ReadableText(input)
 	}

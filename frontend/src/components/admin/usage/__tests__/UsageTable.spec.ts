@@ -31,12 +31,12 @@ import zhLatencyObservability from '@/i18n/locales/zh/latencyObservability'
 let locale: 'en' | 'zh' = 'en'
 const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
   en: {
+    'usage.imageSafetyRejected': enDashboard.usage.imageSafetyRejected,
+    'usage.imageGenerationFailed': enDashboard.usage.imageGenerationFailed,
     'requestTiming.eventShort': enTiming.eventShort,
     'requestTiming.semanticShort': enTiming.semanticShort,
     'requestTiming.textShort': enTiming.textShort,
     'requestTiming.contentOrigin': enTiming.contentOrigin,
-    'requestTiming.legacyFirst': enTiming.legacyFirst,
-    'requestTiming.legacyTotal': enTiming.legacyTotal,
     'usage.latencyFirstTokenHint': enDashboard.usage.latencyFirstTokenHint,
     'usage.latencyDurationHint': enDashboard.usage.latencyDurationHint,
     'usage.latencyFirstToken': enDashboard.usage.latencyFirstToken,
@@ -53,12 +53,12 @@ const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
     'admin.usage.longContextPricingTooltip': en.usage.longContextPricingTooltip,
   },
   zh: {
+    'usage.imageSafetyRejected': zhDashboard.usage.imageSafetyRejected,
+    'usage.imageGenerationFailed': zhDashboard.usage.imageGenerationFailed,
     'requestTiming.eventShort': zhTiming.eventShort,
     'requestTiming.semanticShort': zhTiming.semanticShort,
     'requestTiming.textShort': zhTiming.textShort,
     'requestTiming.contentOrigin': zhTiming.contentOrigin,
-    'requestTiming.legacyFirst': zhTiming.legacyFirst,
-    'requestTiming.legacyTotal': zhTiming.legacyTotal,
     'usage.latencyFirstTokenHint': zhDashboard.usage.latencyFirstTokenHint,
     'usage.latencyDurationHint': zhDashboard.usage.latencyDurationHint,
     'usage.latencyFirstToken': zhDashboard.usage.latencyFirstToken,
@@ -194,6 +194,31 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
+  it.each(['en', 'zh'] as const)('shows verified image failure without treating every zero charge as failure (%s)', (language) => {
+    locale = language
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'refused', image_count: 0, actual_cost: 0, total_cost: 0, image_failure_reason: 'safety_rejected' },
+          { ...baseImageRow, request_id: 'failed', image_count: 0, actual_cost: 0, total_cost: 0, image_failure_reason: 'request_failed' },
+          { ...baseImageRow, request_id: 'unknown', image_count: 0, actual_cost: 0, total_cost: 0 },
+        ], loading: false, columns: [],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      expect(wrapper.findAll('[data-testid="image-failure-status"]')).toHaveLength(2)
+      const messages = language === 'zh' ? zhDashboard.usage : enDashboard.usage
+      expect(wrapper.find('[data-request-id="refused"]').text()).toContain(messages.imageSafetyRejected)
+      expect(wrapper.find('[data-request-id="failed"]').text()).toContain(messages.imageGenerationFailed)
+      expect(wrapper.find('[data-request-id="unknown"] [data-testid="image-failure-status"]').exists()).toBe(false)
+      expect(wrapper.find('[data-request-id="refused"]').text()).toContain('$0.000000')
+    } finally {
+      wrapper.unmount()
+      locale = 'en'
+    }
+  })
+
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', cache_creation_tokens: 2399, cache_creation_30m_tokens: 9, cache_creation_12h_tokens: 2390 }
     const wrapper = mount(UsageTable, {
@@ -409,6 +434,25 @@ describe('admin UsageTable tooltip', () => {
     wrapper.unmount()
   })
 
+  it('keeps cost details accessible in a dialog on a narrow mobile viewport', async () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+    const wrapper = mount(UsageTable, {
+      props: { data: [{ ...baseImageRow, billing_mode: 'token', image_count: 0, input_cost: 0.01, input_tokens: 100 }], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      await wrapper.get('button[aria-label="Cost Breakdown"]').trigger('click')
+      await nextTick()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Cost Breakdown')
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+    }
+  })
+
   it('shows service tier and billing breakdown in cost tooltip', async () => {
     const row = {
       request_id: 'req-admin-1',
@@ -544,6 +588,47 @@ describe('admin UsageTable tooltip', () => {
     expect(text).toContain('claude-sonnet-4-20250514')
   })
 
+  it.each([
+    ['shows', 'gpt-5.5-2026-01-01', true],
+    ['hides', null, false],
+  ])('%s the actual response model for user rows', (_label, responseModel, visible) => {
+    const row = {
+      request_id: 'req-user-model-1',
+      model: 'gpt-5.5',
+      response_model: responseModel,
+      actual_cost: 0,
+      total_cost: 0,
+      rate_multiplier: 1,
+      input_cost: 0,
+      output_cost: 0,
+      cache_creation_cost: 0,
+      cache_read_cost: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+    }
+
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [row],
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('gpt-5.5')
+    expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
+  })
+
   it('shows requested and forwarded reasoning effort separately when they differ', () => {
     const wrapper = mount(UsageTable, {
       props: {
@@ -666,6 +751,18 @@ describe('admin UsageTable tooltip', () => {
 		expect(text).toContain(expectedBadge)
 		expect(wrapper.find('[data-testid="user-upstream-response-model"]').exists()).toBe(false)
 	})
+
+  it('renders the actual response model once when channel and global visibility are both enabled', () => {
+    appStoreMocks.cachedPublicSettings = { usage_show_upstream_response_model_to_users: true }
+    const wrapper = mount(UsageTable, {
+      props: { data: [{ request_id: 'dual-visibility', model: 'requested', response_model: 'actual-model', upstream_response_model: 'actual-model' }], loading: false, columns: [], cacheRateAudience: 'user' },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      expect(wrapper.text().match(/actual-model/g)).toHaveLength(1)
+      expect(wrapper.get('[data-testid="user-upstream-response-model"]').text()).toContain('actual-model')
+    } finally { wrapper.unmount(); appStoreMocks.cachedPublicSettings = undefined }
+  })
 
 	it('shows the upstream response model to users only when the admin setting is on', () => {
 		const row = {
@@ -1634,4 +1731,43 @@ describe('Free Fast screenshot arithmetic and history', () => {
     finally { wrapper.unmount() }
   })
 
+})
+
+describe('admin UsageTable username column', () => {
+  const DataTableStubWithUsername = {
+    props: ['data'],
+    template: `
+      <div>
+        <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+          <slot name="cell-username" :row="row" />
+        </div>
+      </div>
+    `,
+  }
+
+  it('renders trimmed username when present and falls back to "-" when empty or missing', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'req-with-username', user_id: 1, user: { id: 1, email: 'alice@test.com', username: '  Alice  ' } },
+          { ...baseImageRow, request_id: 'req-empty-username', user_id: 2, user: { id: 2, email: 'bob@test.com', username: '   ' } },
+          { ...baseImageRow, request_id: 'req-no-user', user_id: 3 },
+        ],
+        loading: false,
+        columns: [{ key: 'username', label: 'Username' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStubWithUsername,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-request-id="req-with-username"]').text()).toBe('Alice')
+    expect(wrapper.get('[data-request-id="req-empty-username"]').text()).toBe('-')
+    expect(wrapper.get('[data-request-id="req-no-user"]').text()).toBe('-')
+  })
 })

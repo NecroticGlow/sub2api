@@ -272,6 +272,15 @@ func TestOpenAIModelCapacityDiagnosis_WholeConfiguredGroup(t *testing.T) {
 	require.Equal(t, early, *diag.EarliestRateLimitResetAt)
 	expired := now.Add(-time.Minute)
 	repo.accounts[1].RateLimitResetAt = &expired
+	// A repeated diagnosis stays cached until its documented five-second TTL.
+	cached := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "gpt-6.1-sol", PlatformOpenAI)
+	require.Equal(t, 2, cached.ModelRateLimitedAccounts)
+	svc.modelAvailabilityDiagCache.mu.Lock()
+	for key, entry := range svc.modelAvailabilityDiagCache.entries {
+		entry.expiresAt = time.Now().Add(-time.Second)
+		svc.modelAvailabilityDiagCache.entries[key] = entry
+	}
+	svc.modelAvailabilityDiagCache.mu.Unlock()
 	diag = svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "gpt-6.1-sol", PlatformOpenAI)
 	require.Equal(t, 2, diag.ModelSupportedAccounts)
 	require.Equal(t, 1, diag.ModelRateLimitedAccounts)
@@ -281,4 +290,69 @@ func TestOpenAIModelCapacityDiagnosis_WholeConfiguredGroup(t *testing.T) {
 	require.Zero(t, diag.ModelRateLimitedAccounts)
 	require.Nil(t, diag.EarliestRateLimitResetAt)
 	require.False(t, diag.AllModelAccountsRateLimited())
+}
+
+func retryAfterTestAccount(id int64, platform string, groupID int64, cooldown time.Duration) Account {
+	acc := Account{
+		ID:            id,
+		Platform:      platform,
+		Status:        StatusActive,
+		Schedulable:   true,
+		AccountGroups: []AccountGroup{{GroupID: groupID}},
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"claude-opus-4-8": "claude-opus-4-8"},
+		},
+	}
+	if cooldown > 0 {
+		until := time.Now().Add(cooldown)
+		acc.RateLimitResetAt = &until
+	}
+	return acc
+}
+
+func TestDiagnoseModelAvailability_RetryAfterHint(t *testing.T) {
+	groupID := int64(44)
+	tests := []struct {
+		name      string
+		cooldowns []time.Duration
+		want      func(t *testing.T, seconds int)
+	}{
+		{
+			name:      "mixed pool with runtime-filtered account omits hint",
+			cooldowns: []time.Duration{0, 2 * time.Hour},
+			want:      func(t *testing.T, s int) { require.Equal(t, 0, s) },
+		},
+		{
+			name:      "all cooling picks earliest",
+			cooldowns: []time.Duration{90 * time.Second, 2 * time.Hour},
+			want:      func(t *testing.T, s int) { require.InDelta(t, 90, s, 2) },
+		},
+		{
+			name:      "all cooling is capped at the default maximum",
+			cooldowns: []time.Duration{2 * time.Hour, 3 * time.Hour},
+			want:      func(t *testing.T, s int) { require.Equal(t, DownstreamRetryAfterMaxSeconds(nil), s) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run("anthropic/"+tt.name, func(t *testing.T) {
+			repo := &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{}}
+			for i, c := range tt.cooldowns {
+				repo.accounts = append(repo.accounts, retryAfterTestAccount(int64(i+1), PlatformAnthropic, groupID, c))
+			}
+			svc := &GatewayService{accountRepo: repo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+			diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "claude-opus-4-8", PlatformAnthropic)
+			require.True(t, diag.HasModelSupport)
+			tt.want(t, diag.RetryAfterSeconds)
+		})
+		t.Run("openai/"+tt.name, func(t *testing.T) {
+			repo := &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{}}
+			for i, c := range tt.cooldowns {
+				repo.accounts = append(repo.accounts, retryAfterTestAccount(int64(i+1), PlatformOpenAI, groupID, c))
+			}
+			svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+			diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "claude-opus-4-8", PlatformOpenAI)
+			require.True(t, diag.HasModelSupport)
+			tt.want(t, diag.RetryAfterSeconds)
+		})
+	}
 }

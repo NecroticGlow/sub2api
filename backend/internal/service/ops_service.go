@@ -704,10 +704,16 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 	if s.opsRepo == nil {
 		return &OpsErrorLogList{Errors: []*OpsErrorLog{}, Total: 0, Page: 1, PageSize: 20}, nil
 	}
+	if err := s.applyErrorInsightsSettings(ctx, filter); err != nil {
+		return nil, err
+	}
 	result, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {
 		log.Printf("[Ops] GetErrorLogs failed: %v", err)
 		return nil, err
+	}
+	if result != nil && result.Insights != nil {
+		decorateOpsErrorInsights(result.Insights, filter)
 	}
 
 	return result, nil
@@ -738,6 +744,10 @@ func (s *OpsService) ListUserErrorRequests(ctx context.Context, userID int64, fi
 	//（error_phase='upstream' 但 status<400,最终成功返回）记录对用户不可见——符合预期。
 	filter.Phase = ""
 	filter.IncludeRecoveredUpstream = false
+	filter.UsageInsights = false
+	filter.InsightsOnly = false
+	filter.ReportKey, filter.ReasonKey, filter.ErrorCode, filter.ReportBalanceMode = "", "", "", ""
+	filter.ClientStatus, filter.UpstreamStatus = nil, nil
 
 	list, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {

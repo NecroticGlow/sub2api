@@ -46,6 +46,9 @@ type SystemSettings struct {
 	SMTPFrom               string
 	SMTPFromName           string
 	SMTPUseTLS             bool
+	EmailProvider          string
+	ResendAPIKeyConfigured bool
+	ResendAPIKeyEncrypted  string
 
 	TurnstileEnabled                       bool
 	TurnstileSiteKey                       string
@@ -78,6 +81,12 @@ type SystemSettings struct {
 	LinuxDoConnectRedirectURL            string
 
 	// DingTalk Connect OAuth 登录
+	QQConnectEnabled                       bool
+	QQConnectAppID                         string
+	QQConnectAppKeyConfigured              bool
+	QQConnectRedirectURL                   string
+	QQConnectAppKey                        string
+	QQConnectFrontendRedirectURL           string
 	DingTalkConnectEnabled                 bool
 	DingTalkConnectClientID                string
 	DingTalkConnectClientSecret            string
@@ -180,6 +189,7 @@ type SystemSettings struct {
 	CyberSessionBlockTTLSeconds       int
 	CyberSessionIdentityStrictEnabled bool
 	AffiliateEnabled                  bool
+	AgentResellerEnabled              bool
 	AffiliateRebateRate               float64
 	AffiliateRebateFreezeHours        int
 	AffiliateRebateDurationDays       int
@@ -239,8 +249,9 @@ type SystemSettings struct {
 	// (sidebar entries, purchase-page subscription tab, header progress badge,
 	// usage billing-type filter, /subscriptions route). Pairs with PaymentBalanceDisabled
 	// to form the admin-facing "site billing mode" selector.
-	SubscriptionEnabled     bool `json:"subscription_enabled"`
-	APIKeyMultiGroupEnabled bool `json:"api_key_multi_group_enabled"`
+	SubscriptionEnabled              bool `json:"subscription_enabled"`
+	APIKeyMultiGroupEnabled          bool `json:"api_key_multi_group_enabled"`
+	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool                       `json:"model_plaza_enabled"`
@@ -353,6 +364,7 @@ type SystemSettings struct {
 	AccountSchedulingThresholds map[string]int `json:"account_scheduling_thresholds"`
 
 	// 允许终端用户在用量页查看自己的失败请求
+	ErrorRequestsBalanceMode    string
 	AllowUserViewErrorRequests  bool
 	SmartOpsHiddenMenuItems     []string // Sidebar presentation only; does not disable jobs or routes.
 	RequestCaptureEnabled       bool
@@ -386,6 +398,9 @@ type DefaultSubscriptionSetting struct {
 }
 
 type PublicSettings struct {
+	TeamsEnabled                        bool
+	SubsitesEnabled                     bool
+	SubsiteID                           *int64
 	RegistrationEnabled                 bool
 	EmailVerifyEnabled                  bool
 	ForceEmailOnThirdPartySignup        bool
@@ -428,12 +443,14 @@ type PublicSettings struct {
 	CustomEndpoints             string // JSON array of custom endpoints
 
 	LinuxDoOAuthEnabled      bool
+	QQOAuthEnabled           bool
 	DingTalkOAuthEnabled     bool
 	WeChatOAuthEnabled       bool
 	WeChatOAuthOpenEnabled   bool
 	WeChatOAuthMPEnabled     bool
 	WeChatOAuthMobileEnabled bool
 	BackendModeEnabled       bool
+	MCPEnabled               bool // 由部署配置 MCP_PUBLIC_URL 决定，不可在后台修改
 	PaymentEnabled           bool
 	PaymentBalanceDisabled   bool
 	OIDCOAuthEnabled         bool
@@ -484,7 +501,8 @@ type PublicSettings struct {
 	LotteryEnabled       bool `json:"lottery_enabled"`
 
 	// Affiliate (邀请返利) feature toggle
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`
@@ -501,6 +519,8 @@ type PublicSettings struct {
 
 	// 是否向终端用户展示上游响应里声明的实际模型。默认关闭。
 	UsageShowUpstreamResponseModelToUsers bool `json:"usage_show_upstream_response_model_to_users"`
+	// 站点主题（只读公开；写入见 UpdateSiteTheme）
+	SiteTheme SiteThemeSettings
 }
 
 type LoginAgreementDocument struct {

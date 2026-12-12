@@ -48,6 +48,7 @@ type openAIAgentRecoveryState struct {
 }
 
 type openAIAgentRecoveryRequest struct {
+	codexHTTPHistory
 	omitted400History    bool // one authorized, same-route HTTP 400 history replacement
 	retry400Route        *openAIAgentRecoveryBinding
 	omittedHistory       bool // explicit Beta sanitization; preserve the resulting input and prohibit replay
@@ -55,7 +56,6 @@ type openAIAgentRecoveryRequest struct {
 	previousResponseID   string
 	inputDigest          [32]byte
 	replaySource         []byte // immutable pre-builder source, never a retry's mutable wire
-	nativeInputDigest    [32]byte
 	nativeReplayPrepared bool
 	nativeAccountID      int64
 	replayControlsDigest [32]byte
@@ -131,7 +131,10 @@ func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Contex
 		// argument or the connection's initial model after an explicit switch.
 		request.shadowModel = openAIWSRecoveryClientModelFromContext(c)
 	}
-	request.shadowReadableIntent = openAI409HasReadableIntent(body)
+	// This view is local to the unchanged body in this call. Do not retain it
+	// in the recovery snapshot or reuse it after normalization/rebuilding.
+	input := gjson.GetBytes(body, "input")
+	request.shadowReadableIntent = openAI409InputHasReadableIntent(body, input)
 	request.shadowObservation, _ = ctx.Value(openAIReadableShadowContextKey{}).(*openAIReadableShadowObservation)
 	if request.shadowObservation != nil {
 		request.shadowFences = request.shadowObservation.fences
@@ -148,14 +151,14 @@ func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Contex
 		return context.WithValue(ctx, openAIAgentRecoveryContextKey{}, request)
 	}
 	request.items = openAIAgentRecoveryItemDigests(body)
-	request.diagnostics.tools, _ = inspectOpenAIWSCompletedTools(body)
+	request.diagnostics.tools, _ = inspectOpenAIWSCompletedToolInput(input)
 	request.diagnostics.shadow, _ = ctx.Value(openAIRecoveryShadowStateKey{}).(openAIRecoveryShadowState)
 	request.diagnostics.owners = openAIRecoveryOwnerCounts{observed: true, total: len(request.items), unexamined: len(request.items)}
 	if request.preservesHistory() {
 		request.inputDigest = openAIAgentRecoveryInputDigest(body)
 		request.replaySource = append([]byte(nil), body...)
 	}
-	gjson.GetBytes(body, "input").ForEach(func(_, item gjson.Result) bool {
+	input.ForEach(func(_, item gjson.Result) bool {
 		request.toolResult = request.toolResult || isCodexToolCallOutputItemType(item.Get("type").String())
 		return !request.toolResult
 	})
@@ -248,6 +251,13 @@ func (r *openAIAgentRecoveryRequest) preservesHistory() bool {
 	return r != nil && (r.omitted400History || r.omittedHistory || (r.disableOwnerBinding && len(r.items) > 0))
 }
 
+func (r *openAIAgentRecoveryRequest) configureCodexHistory(opts *codexOAuthTransformOptions, httpTransport bool) {
+	opts.PreserveReadableReplay = r.preservesHistory()
+	if httpTransport && r != nil && r.nativeReplayPrepared && !r.omittedHistory && !r.omitted400History && !r.disallowLearning {
+		opts.protectedHistory = &r.codexHTTPHistory
+	}
+}
+
 func openAIAgentRecoveryPreservesHistory(ctx context.Context) bool {
 	return openAIAgentRecoveryFromContext(ctx).preservesHistory()
 }
@@ -261,11 +271,7 @@ func openAIAgentRecoveryInputDigest(body []byte) [32]byte {
 	if decoder.Decode(&value) != nil {
 		return [32]byte{}
 	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		return [32]byte{}
-	}
-	return sha256.Sum256(canonical)
+	return openAIAgentRecoveryInputValueDigest(value)
 }
 
 func (s *OpenAIGatewayService) preserveOpenAIAgentHistory(body []byte) bool {
@@ -500,6 +506,12 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Con
 			return noop, openAIAgentRecoveryRefusal(ctx, "route_identity")
 		}
 		expectedInput = request.nativeInputDigest
+		if request.nativeInstructions != "" {
+			instructions := gjson.GetBytes(body, "instructions")
+			if instructions.Type != gjson.String || instructions.String() != request.nativeInstructions {
+				return noop, openAIAgentRecoveryRefusal(ctx, "input_integrity")
+			}
+		}
 	}
 	if request.omittedHistory && account.IsOpenAIApiKey() && request.apiReplayPrepared {
 		expectedInput, expectedControls = request.apiInputDigest, request.apiControlsDigest

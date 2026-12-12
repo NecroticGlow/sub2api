@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
@@ -22,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/authguard"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
@@ -164,12 +166,14 @@ WHERE registration_ip_quotas.account_count < 2`, key)
 		}
 	}
 
+	userIn.SubsiteID = service.SubsiteIDFromContext(ctx)
 	created, err := txClient.User.Create().
 		SetEmail(userIn.Email).
 		SetUsername(userIn.Username).
 		SetNotes(userIn.Notes).
 		SetPasswordHash(userIn.PasswordHash).
 		SetRole(userIn.Role).
+		SetNillableSubsiteID(service.SubsiteIDFromContext(ctx)).
 		SetBalance(userIn.Balance).
 		SetConcurrency(userIn.Concurrency).
 		SetStatus(userIn.Status).
@@ -311,7 +315,14 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		}
 	}
 
-	existing, err := clientFromContext(txCtx, txClient).User.Get(txCtx, userIn.ID)
+	// Read transitions under the owner lock used by MCP creation/revocation.
+	// Otherwise a concurrent restore can make the revocation decision from an
+	// obsolete role/status snapshot. SQLite fixtures serialize their writes.
+	existingQuery := clientFromContext(txCtx, txClient).User.Query().Where(dbuser.IDEQ(userIn.ID))
+	if txClient.Driver().Dialect() == dialect.Postgres {
+		existingQuery = existingQuery.ForUpdate()
+	}
+	existing, err := existingQuery.Only(txCtx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
@@ -376,6 +387,18 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 
 	if fields.AllowedGroups {
 		if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, updated.ID, userIn.AllowedGroups); err != nil {
+			return err
+		}
+	}
+	// 停用或降级时在同一事务内吊销 MCP 授权，恢复账号或角色后旧授权不会复活。
+	disabled := fields.Status && updated.Status != existing.Status && updated.Status != service.StatusActive
+	demoted := fields.Role && updated.Role != existing.Role && updated.Role != service.RoleAdmin
+	if disabled || demoted {
+		exec := txAwareSQLExecutor(txCtx, r.sql, r.client)
+		if exec == nil {
+			return fmt.Errorf("sql executor is not configured")
+		}
+		if err := revokeMCPGrants(txCtx, exec, updated.ID, !disabled, time.Now().UTC()); err != nil {
 			return err
 		}
 	}
@@ -474,6 +497,7 @@ func normalizeEmailAuthIdentitySubject(email string) string {
 	if strings.HasSuffix(normalized, service.LinuxDoConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.OIDCConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.WeChatConnectSyntheticEmailDomain) ||
+		strings.HasSuffix(normalized, service.QQConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.DingTalkConnectSyntheticEmailDomain) {
 		return ""
 	}
@@ -685,6 +709,9 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	if sortBy == "last_used_at" {
 		return userLastUsedAtOrder(sortOrder)
 	}
+	if platform, metric, ok := parseUserUsageSort(sortBy); ok {
+		return userUsageOrder(platform, metric, sortOrder, time.Now())
+	}
 
 	var field string
 	defaultField := true
@@ -743,6 +770,75 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(dbuser.FieldID)}
 }
 
+// The existing (user_id, created_at) index can stop after one entry per user.
+// MAX/GROUP BY across the batch instead scans each user's entire history.
+const userLatestUsageQuery = `
+	SELECT requested.user_id, latest.created_at AS last_used_at
+	FROM (SELECT DISTINCT unnest($1::bigint[]) AS user_id) AS requested
+	CROSS JOIN LATERAL (
+		SELECT created_at
+		FROM usage_logs
+		WHERE user_id = requested.user_id
+		ORDER BY created_at DESC
+		LIMIT 1
+	) AS latest
+`
+
+// Only known usage columns may select an aggregate; arbitrary sort keys retain
+// the existing ID fallback. "total" matches the displayed rolling 30-day cost.
+func parseUserUsageSort(key string) (platform, metric string, ok bool) {
+	for _, period := range []string{"today", "total"} {
+		column, found := strings.CutSuffix(key, "_"+period)
+		if !found {
+			continue
+		}
+		switch column {
+		case "usage":
+			return "", period, true
+		case "usage_anthropic", "usage_openai", "usage_gemini", "usage_antigravity":
+			return strings.TrimPrefix(column, "usage_"), period, true
+		}
+	}
+	return "", "", false
+}
+
+func userUsageOrder(platform, metric, sortOrder string, now time.Time) []func(*entsql.Selector) {
+	return []func(*entsql.Selector){func(s *entsql.Selector) {
+		ul := entsql.Table("usage_logs").As("ul")
+		usage := entsql.Select(ul.C("user_id")).
+			AppendSelectExpr(entsql.Expr("SUM(ul.actual_cost) AS cost")).
+			From(ul).
+			Where(entsql.ExprP(usageLogSuccessFilterUL)).
+			GroupBy(ul.C("user_id"))
+		// Keep the same time boundaries and platform attribution as
+		// GetBatchUserUsageStats, which supplies the values shown in the table.
+		if metric == "today" {
+			usage.Where(entsql.GTE(ul.C("created_at"), timezone.Today()))
+		} else {
+			usage.Where(entsql.GTE(ul.C("created_at"), now.AddDate(0, 0, -30))).
+				Where(entsql.LT(ul.C("created_at"), now))
+		}
+		if platform != "" {
+			g, a := entsql.Table("groups").As("g"), entsql.Table("accounts").As("a")
+			usage.LeftJoin(g).On(g.C("id"), ul.C("group_id")).
+				LeftJoin(a).On(a.C("id"), ul.C("account_id")).
+				Where(entsql.P(func(b *entsql.Builder) {
+					b.WriteString(usageLogEffectivePlatformExpr + " = ").Arg(platform)
+				}))
+		}
+		usage.As("user_usage_sort")
+		s.LeftJoin(usage).On(s.C(dbuser.FieldID), usage.C("user_id"))
+		direction := "DESC"
+		if sortOrder == pagination.SortOrderAsc {
+			direction = "ASC"
+		}
+		// Aggregate before LIMIT/OFFSET, retaining zero-usage users and using
+		// a unique tie-breaker so equal costs cannot shuffle across pages.
+		s.OrderExpr(entsql.Expr("COALESCE(" + usage.C("cost") + ", 0) " + direction))
+		s.OrderExpr(entsql.Expr(s.C(dbuser.FieldID) + " " + direction))
+	}}
+}
+
 func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs []int64) (map[int64]*time.Time, error) {
 	result := make(map[int64]*time.Time, len(userIDs))
 	if len(userIDs) == 0 {
@@ -752,14 +848,7 @@ func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs [
 		return nil, fmt.Errorf("sql executor is not configured")
 	}
 
-	const query = `
-		SELECT user_id, MAX(created_at) AS last_used_at
-		FROM usage_logs
-		WHERE user_id = ANY($1)
-		GROUP BY user_id
-	`
-
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(userIDs))
+	rows, err := r.sql.QueryContext(ctx, userLatestUsageQuery, pq.Array(userIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -879,7 +968,11 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 func (r *userRepository) ApplyRedeemBalanceAdjustment(ctx context.Context, id int64, delta float64) error {
 	const updateSQL = `
 		UPDATE users
-		SET balance = GREATEST(balance + $1, 0), updated_at = NOW()
+		SET balance = CASE
+				WHEN $1 < 0 AND balance <= 0 THEN balance + $1
+				ELSE GREATEST(balance + $1, 0)
+			END,
+			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`
 	client := clientFromContext(ctx, r.client)
@@ -1575,7 +1668,7 @@ func userSignupSourceOrDefault(signupSource string) string {
 	switch strings.TrimSpace(strings.ToLower(signupSource)) {
 	case "", "email":
 		return "email"
-	case "linuxdo", "wechat", "oidc", "dingtalk":
+	case "linuxdo", "wechat", "oidc", "dingtalk", "qq":
 		return strings.TrimSpace(strings.ToLower(signupSource))
 	default:
 		return "email"

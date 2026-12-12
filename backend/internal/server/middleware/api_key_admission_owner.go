@@ -16,6 +16,19 @@ import (
 )
 
 func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyService, credential string, trustedClientIP string, key *service.APIKey, googleStyle bool) {
+	if apiKeyService != nil && key != nil && (c.Request.Method != "GET" && c.Request.Method != "HEAD" || isResponsesWebSocketRoute(c)) {
+		ctx, done, err := apiKeyService.BeginTeamRequest(c.Request.Context(), key)
+		if err != nil {
+			status, reason, message := infraerrors.Code(err), infraerrors.Reason(err), infraerrors.Message(err)
+			if status >= 500 || status == 0 {
+				status, reason, message = http.StatusServiceUnavailable, "TEAM_ADMISSION_UNAVAILABLE", "Could not confirm request funding"
+			}
+			AbortWithError(c, status, reason, message)
+			return
+		}
+		defer done()
+		c.Request = c.Request.WithContext(ctx)
+	}
 	var lookup func(context.Context, string) (*service.APIKey, error)
 	if apiKeyService != nil {
 		lookup = apiKeyService.GetByKey
@@ -33,7 +46,20 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 			return apiKeyService.PinAPIKeyGroup(ctx, latest, groupID)
 		}
 	}
+	requestCtx := c.Request.Context()
 	nextWithAPIKeyAdmissionLookup(c, lookup, credential, trustedClientIP, key, googleStyle)
+	// Reconsider failed sessions on their next request; never move a request
+	// after admission/output or reinterpret a live WS connection's history.
+	if requestCtx.Err() == nil {
+		_, streamFailed := service.GetOpsStreamError(c)
+		if c.Writer.Status() >= 500 || c.Writer.Status() == 429 || streamFailed {
+			if value, ok := c.Get("api_key.group_route_request"); ok {
+				if request, ok := value.(*service.GroupRouteRequest); ok {
+					request.ForgetOnFailure(requestCtx)
+				}
+			}
+		}
+	}
 }
 
 // A regional lookup uses the authenticated local stream directly. Sharing the

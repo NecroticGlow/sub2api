@@ -315,6 +315,8 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			}
 		}
 		switch kind {
+		case DeepseekToolsGroupKind:
+			// Standalone tools settle against the base multiplier, without a peak factor.
 		case "image":
 			rate = resolveImageRateMultiplier(candidate, rate)
 		case "video":
@@ -332,6 +334,12 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			return nil, lastErr
 		}
 		return nil, infraerrors.Forbidden("NO_ELIGIBLE_API_KEY_GROUP", "No selected group permits this request or has usable billing entitlement")
+	}
+	if selected, handled, err := s.qualityRouteGroup(ctx, key, candidates, models, kind); handled {
+		if selected != nil || err != nil {
+			return selected, err
+		}
+		return nil, infraerrors.ServiceUnavailable("NO_AVAILABLE_API_KEY_GROUP", "No selected group currently has accounts available for this model")
 	}
 	// Shuffle before stable sorting so exact ties share traffic.
 	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })

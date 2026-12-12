@@ -381,11 +381,13 @@ export const useAppStore = defineStore('app', () => {
         risk_control_enabled: false,
         service_quota_enabled: false,
         affiliate_enabled: false,
+        agent_reseller_enabled: false,
         allow_user_view_error_requests: false,
         usage_show_long_context_badge: true,
         usage_show_cache_rate: true,
         usage_show_cache_rate_to_users: false,
         usage_show_upstream_response_model_to_users: false,
+        mcp_enabled: false,
       })
     }
 

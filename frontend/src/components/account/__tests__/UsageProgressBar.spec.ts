@@ -13,6 +13,28 @@ vi.mock('vue-i18n', async () => {
 })
 
 describe('UsageProgressBar', () => {
+  it.each([
+    [0.021136, '0.02%'],
+    [1.983255, '1.98%'],
+    [0.000001, '<0.01%'],
+    [0, '0%'],
+    [100, '100%'],
+  ])('preserves quota utilization %s with precisePercent', (utilization, expected) => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { label: 'Claude', utilization, color: 'amber', precisePercent: true }
+    })
+    expect(wrapper.text()).toContain(expected)
+    wrapper.unmount()
+  })
+
+  it('keeps default percentage rounding for other usage bars', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { label: '5h', utilization: 0.021136, color: 'amber' }
+    })
+    expect(wrapper.text()).toContain('0%')
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-03-17T00:00:00Z'))
@@ -167,6 +189,63 @@ describe('UsageProgressBar', () => {
     expect(wrapper.get('.h-1\\.5 > div').classes()).toContain('bg-red-500')
   })
 
+  it('默认利用率模式按 75/90 阈值提前预警分级', () => {
+    const mountAt = (utilization: number) =>
+      mount(UsageProgressBar, {
+        props: { label: '5h', utilization, color: 'indigo' }
+      })
+
+    // 条形配色：74 绿 / 75 与 89 黄 / 90 红
+    expect(mountAt(74).get('.h-1\\.5 > div').classes()).toContain('bg-green-500')
+    expect(mountAt(75).get('.h-1\\.5 > div').classes()).toContain('bg-amber-500')
+    expect(mountAt(89).get('.h-1\\.5 > div').classes()).toContain('bg-amber-500')
+    expect(mountAt(90).get('.h-1\\.5 > div').classes()).toContain('bg-red-500')
+
+    // 百分比文本同步分级
+    expect(mountAt(74).get('.h-1\\.5 + span').classes()).toContain('text-gray-600')
+    expect(mountAt(75).get('.h-1\\.5 + span').classes()).toContain('text-amber-600')
+    expect(mountAt(89).get('.h-1\\.5 + span').classes()).toContain('text-amber-600')
+    expect(mountAt(90).get('.h-1\\.5 + span').classes()).toContain('text-red-600')
+  })
+
+  it('labelWidth 默认 fixed：标签保持最小宽度且不换行，百分比列不变', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { label: '5h', utilization: 30, color: 'indigo' }
+    })
+
+    const label = wrapper.get('.gap-1 > span')
+    expect(label.classes()).toContain('min-w-[32px]')
+    expect(label.classes()).toContain('whitespace-nowrap')
+    expect(label.classes()).toContain('text-center')
+    expect(label.classes()).not.toContain('max-w-[72px]')
+
+    const percent = wrapper.get('.h-1\\.5 + span')
+    expect(percent.classes()).toContain('w-[32px]')
+    expect(percent.classes()).toContain('text-right')
+  })
+
+  it('labelWidth=auto 时标签限宽截断左对齐，百分比列保持不变', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: 'Pro/7 天',
+        utilization: 30,
+        color: 'purple',
+        labelWidth: 'auto'
+      }
+    })
+
+    const label = wrapper.get('.gap-1 > span')
+    expect(label.text()).toBe('Pro/7 天')
+    expect(label.classes()).toContain('max-w-[72px]')
+    expect(label.classes()).toContain('truncate')
+    expect(label.classes()).toContain('text-left')
+    expect(label.classes()).not.toContain('w-[32px]')
+    expect(label.classes()).not.toContain('text-center')
+
+    const percent = wrapper.get('.h-1\\.5 + span')
+    expect(percent.classes()).toContain('w-[32px]')
+    expect(percent.classes()).toContain('text-right')
+  })
   it('透支期会显示请求、Token 和账号金额', () => {
     const wrapper = mount(UsageProgressBar, {
       props: {

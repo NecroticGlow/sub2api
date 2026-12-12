@@ -75,9 +75,20 @@ func (s *OpenAIGatewayService) RestoreOpenAIReadableShadow(ctx context.Context, 
 	}
 	state := openAIRecoveryShadowState{lookup: "not_consulted", epoch: "not_checked"}
 	defer func() { restoredCtx = context.WithValue(restoredCtx, openAIRecoveryShadowStateKey{}, state) }()
-	if s == nil || s.settingService == nil || openAI409HasReadableIntent(body) ||
-		isOpenAIResponsesCompactPath(c) || isOpenAINativeCompactionV2(c) ||
-		!utf8.Valid(body) || !openAIEncryptedJSONUnambiguous(body) {
+	if s == nil || s.settingService == nil || isOpenAIResponsesCompactPath(c) || isOpenAINativeCompactionV2(c) {
+		return ctx, body
+	}
+	// These request-scoped prerequisites cannot be supplied by scanning body.
+	// Keep the persisted Beta read below the body checks: it is not a cached
+	// request snapshot and must still observe a concurrent disable fail-closed.
+	store, hasStore := s.cache.(OpenAIReadableShadowCache)
+	epochs, hasEpoch := s.cache.(OpenAIAgentRecoveryEpochCache)
+	keyID := getAPIKeyIDFromContext(c)
+	userID := openAIReadableRecoveryUser(c, keyID)
+	if !hasStore || !hasEpoch || keyID <= 0 || userID <= 0 || session == "" {
+		return ctx, body
+	}
+	if openAI409HasReadableIntent(body) || !utf8.Valid(body) || !openAIEncryptedJSONUnambiguous(body) {
 		return ctx, body
 	}
 	items := openAIAgentRecoveryItemDigests(body)
@@ -91,21 +102,15 @@ func (s *OpenAIGatewayService) RestoreOpenAIReadableShadow(ctx context.Context, 
 			return ctx, body
 		}
 	}
-	keyID := getAPIKeyIDFromContext(c)
-	r := &openAIAgentRecoveryRequest{keyID: keyID, userID: openAIReadableRecoveryUser(c, keyID),
+	r := &openAIAgentRecoveryRequest{keyID: keyID, userID: userID,
 		groupID: getOpenAIGroupIDFromContext(c), session: session, shadowModel: gjson.GetBytes(body, "model").String()}
-	store, ok := s.cache.(OpenAIReadableShadowCache)
-	if !ok || r.userID <= 0 || r.keyID <= 0 || r.session == "" || r.shadowModel == "" ||
+	if r.shadowModel == "" ||
 		!s.settingService.IsOpenAI409OmitEncryptedHistoryEnabled(ctx) {
 		return ctx, body
 	}
 	storeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	task := r.shadowTaskKey(items[0])
-	epochs, ok := s.cache.(OpenAIAgentRecoveryEpochCache)
-	if !ok {
-		return ctx, body
-	}
 	var epoch string
 	state.lookup, state.epoch = "miss", "unknown"
 	for {
@@ -238,9 +243,9 @@ func (s *OpenAIGatewayService) checkOpenAIReadableShadowFences(ctx context.Conte
 	return nil
 }
 
-// Only portable text and already paired tool calls/results are retained. An
-// unknown item or an unpaired call/result loses shadow availability; it does
-// not reject an otherwise valid original request or resubmit a tool.
+// Retain portable text, independent external inputs and already paired tool
+// calls/results. Unknown items or unpaired calls/results lose shadow
+// availability without rejecting the original request or resubmitting a tool.
 func openAIReadableShadowCandidate(body []byte) *openAIReadableShadow {
 	if !utf8.Valid(body) || !openAIEncryptedJSONUnambiguous(body) || !openAI409HasReadableIntent(body) {
 		return nil
@@ -353,6 +358,14 @@ func openAIReadableShadowCandidate(body []byte) *openAIReadableShadow {
 	}
 	calls, outputs := make(map[string]string), make(map[string]string)
 	for _, item := range input.Array() {
+		if isStandaloneResponseInput(item) {
+			// Preserve the complete external input in place, outside both pairing
+			// maps. It cannot establish intent, an invocation or execution proof.
+			if openAIWSHasOpaqueField(item, 0) || (item.Get("status").Exists() && item.Get("status").String() != "completed") {
+				return nil
+			}
+			continue
+		}
 		kind, id := item.Get("type").String(), item.Get("call_id").String()
 		switch kind {
 		case "", "message":

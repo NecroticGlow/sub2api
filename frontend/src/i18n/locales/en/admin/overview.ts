@@ -589,7 +589,10 @@ export default {
         rpmLimitPlaceholder: '0 = unlimited',
         rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.'
       },
-      liveUsageHint: 'Refreshes this page once per minute. Concurrency shows used / limit. RPM shows the existing user limiter count / limit, resets each calendar minute and may include rejected attempts. Zero limits mean unlimited (∞); usage is still counted. Requests rejected by the earlier group check are excluded.',
+      liveUsagePending: 'Updating',
+      liveUsageCached: 'Cached',
+      liveUsageStale: 'Previous sample · awaiting update',
+      liveUsageHint: 'Cached observations refresh on demand, stay fresh for 15 seconds and expire after 60 seconds. Hover the status for sample times. Concurrency shows used / limit. RPM is the user limiter count / limit, resets each calendar minute and may include rejected attempts, excluding earlier group-check rejections. Zero limits mean unlimited (∞).',
       liveConcurrency: 'Concurrency',
       liveUsageUnavailable: 'Unavailable',
       columns: {
@@ -619,7 +622,7 @@ export default {
       today: 'Today',
       total: 'Last 30d',
       sortBy: 'Sort By',
-      sortCurrentPageOnly: 'Sorts current page only',
+      sortAllMatchingUsers: 'Sorts all matching users',
       noSubscription: 'No subscription',
       publicGroupCount: '+{count} public',
       exclusiveLabel: 'exclusive',
@@ -648,6 +651,7 @@ export default {
       userEnabled: 'User enabled successfully',
       userDisabled: 'User disabled successfully',
       failedToLoad: 'Failed to load users',
+      refreshingList: 'Refreshing. Previously loaded users remain visible; balances and results will update when the refresh completes.',
       failedToCreate: 'Failed to create user',
       failedToUpdate: 'Failed to update user',
       failedToDelete: 'Failed to delete user',
@@ -870,14 +874,14 @@ export default {
     // Groups
     groups: {
       antiDistillation: {
-        title: 'OpenAI anti-distillation protection (zero-cache rule)',
-        enable: 'Enable protection for this OpenAI group',
-        rule: 'Across a customer’s API keys and protected OpenAI groups, pause new requests to protected groups when at least 18 of the latest 20 fully completed text requests with explicit cache statistics report zero cache reads. An email notification is sent asynchronously to the customer’s account email. Unknown cache statistics are excluded.',
+        title: 'Anti-distillation protection (non-streaming zero-cache rule)',
+        enable: 'Protect non-streaming requests in this group',
+        rule: 'Across a customer’s API keys, pause new non-streaming requests for the same group and model when at least 18 of its latest 20 fully completed non-streaming text requests with explicit cache statistics report zero cache reads. Email notification is asynchronous. Streaming requests and unknown cache statistics are excluded.',
         signalHint: 'Zero cache is a protection signal, not a finding of distillation. Normal new conversations and uncached workloads can also trigger it.',
         pauseMinutes: 'Pause duration (minutes)',
         minutesHint: 'Set an integer from 1 to 1440; default: 5 minutes. The triggering group determines the duration. An active pause is never extended.',
         invalidMinutes: 'Enter an integer between 1 and 1440.',
-        scopeHint: 'Only new requests to protected groups are affected; existing streams finish normally. Unprotected groups remain available. Requests are not automatically moved to a more expensive group.',
+        scopeHint: 'Streaming requests remain exempt, including during a pause. Other customers, groups and models are unaffected. A downstream relay is treated as one customer; its end users are not identified. Requests are not moved to a more expensive group.',
         saveHint: 'Save this setting separately; it takes effect within 10 seconds. The group save button below is not required. Disabling protection releases this group once the setting takes effect.',
         createHint: 'Disabled by default. Create the group first, then edit it to configure and save protection separately.',
         save: 'Save protection settings',
@@ -1109,6 +1113,7 @@ export default {
         minimax: 'MiniMax',
         opencode_go: 'OpenCode',
         typesafe: 'TypeSafe / Jev',
+        ollama_cloud: 'Ollama Cloud',
         composite: 'Composite',
       },
       deleteConfirm:
@@ -1175,6 +1180,18 @@ export default {
         description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (USD). Leave empty if unused.',
         searchPricePer1k: 'Search price per 1k calls (USD)',
         pricePlaceholder: 'optional'
+      },
+      deepseekToolPricing: {
+        title: 'DeepSeek tool prices',
+        hint: 'Tool and model prices use the same balance unit, based on USD list prices. For example, deepseek-flash off-peak uncached input costs $0.15 per million tokens. The effective group multiplier applies to both tool and token charges. Leave a price blank to use channel pricing or, if unset, the official USD price. Enter 0 for free use. Sites selling one balance unit for ¥1 can use the CNY references to set their multiplier.',
+        search: 'Web search (USD / 1,000 successful calls)',
+        fetch: 'Web fetch (USD / 1,000 successful calls)',
+        ocr: 'OCR (USD / 1,000 pages)',
+        tts: 'Text to speech (USD / 10,000 billing characters)',
+        asr: 'Speech recognition (USD / hour)',
+        reference: 'Official list prices USD {usd} / CNY {cny}',
+        managedByRule: 'Managed by {rule} in per-model pricing.',
+        conflict: '{rule} overlaps a dedicated tool price. Edit the DeepSeek tool price or narrow the model pattern.'
       },
       modelPricing: {
         title: 'Per-model group pricing',
@@ -1245,7 +1262,9 @@ export default {
         searchEmpty: 'No matching accounts',
         fallback: 'Fall back to the scheduler when all pinned accounts are unavailable',
         fallbackHint: 'Off: return 503 / the upstream error. On: fall back to the existing scheduler path.',
-        selectAtLeastOne: 'Select at least one account after enabling pinned accounts'
+        selectAtLeastOne: 'Select at least one account after enabling pinned accounts',
+        keepHiddenAutoModes: 'Keep upstream-hidden Codex automatic modes',
+        keepHiddenAutoModesHint: 'Keep automatic modes such as codex-auto-review that upstream already hides from the model picker instead of removing them. Codex then reviews approvals with its dedicated reviewer model, and an otherwise unchanged upstream manifest keeps its ETag. Off by default.'
       },
       compositeRoutes: {
         action: 'Routes',
@@ -1262,6 +1281,7 @@ export default {
         matchType: 'Match',
         endpoint: 'Endpoint',
         targetPlatform: 'Target Platform',
+        candidatePlatforms: 'Candidate Platforms',
         upstreamModel: 'Upstream Model',
         upstreamModelHint: 'Leave empty to pass the original requested model through: under prefix match each matched model forwards verbatim (e.g. deepseek-v4-flash and deepseek-v4-pro each forwarded as-is); set a value to forward every matched request to that fixed model.',
         notes: 'Notes',
@@ -1294,6 +1314,8 @@ export default {
         },
         sources: {
           route: 'Route',
+          accountModel: 'Account Mapping',
+          accountPool: 'Account Pool',
           detector: 'Detector'
         }
       },
@@ -1343,6 +1365,10 @@ export default {
         forceUltrafast: 'Force Ultra Fast (ultrafast)',
         ultrafastHint: 'Forces Ultra Fast (service_tier=ultrafast) on supported models. Pro 200 includes GPT-6.2 Sol Ultrafast. Pro 500 includes both Sol and Astra Ultrafast. Other subscriptions use the tiers advertised by their account. If unavailable, Force Fast takes precedence over the client tier. GPT-6.2 Sol and Astra cost 3× Standard before March 1, 2027 00:00 Pacific, then 6×. GPT-6 Astra and GPT-6.1 Sol cost 6×. Channels can override the Ultra Fast multiplier. Free Fast excludes Ultra Fast; Free UltraFast is a separate setting.',
         free: 'Free Fast',
+        fastOAuthOnly: 'Only force Fast for OAuth accounts',
+        fastOAuthOnlyHint: 'Only applies when Force Fast is enabled. API Key, Setup Token, and other account types are excluded from this override. Force Ultra Fast and global policies still apply independently; clients can still request Fast.',
+        ultrafastOAuthOnly: 'Only force Ultra Fast for OAuth accounts',
+        ultrafastOAuthOnlyHint: 'Only applies when Force Ultra Fast is enabled. API Key, Setup Token, and other account types are excluded from this override. Force Fast and global policies still apply independently; clients can still request Ultra Fast.',
         freeUltrafast: 'Free UltraFast',
         freeUltrafastHint: 'Bill requests settled at the ultrafast tier to customers at Standard prices, including cache reads and writes. Independent of Free Fast; does not force UltraFast upstream, and preserves actual-tier account cost statistics.',
         freeHint: 'Fast requests in this group still use the priority tier, but customers are charged the equivalent Standard price.'

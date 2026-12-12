@@ -1,6 +1,6 @@
 import { buildCodexModelCatalogUrl } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
-import { encodeUtf8Base64 } from '@/utils/codexQuickConfig'
+import { encodeUtf8Base64, escapeTomlBasicString } from '@/utils/codexQuickConfig'
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
@@ -114,7 +114,8 @@ name = ${JSON.stringify(input.providerName)}
 base_url = ${JSON.stringify(endpoint)}
 model_catalog_url = ${JSON.stringify(buildCodexModelCatalogUrl(endpoint))}
 wire_api = "responses"
-requires_openai_auth = true
+requires_openai_auth = false
+experimental_bearer_token = "${escapeTomlBasicString(input.apiKey)}"
 `
     entries.push(['config', encodeUtf8Base64(JSON.stringify({
       auth: { OPENAI_API_KEY: input.apiKey },

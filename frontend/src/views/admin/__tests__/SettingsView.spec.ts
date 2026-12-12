@@ -14,6 +14,7 @@ import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
+import ThemeCustomizer from "@/components/admin/theme/ThemeCustomizer.vue";
 
 enableAutoUnmount(afterEach);
 
@@ -35,6 +36,7 @@ beforeEach(() => {
 const {
   getSettings,
   updateSettings,
+  sendTestEmail,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
@@ -67,6 +69,7 @@ const {
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  sendTestEmail: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
@@ -118,6 +121,7 @@ vi.mock("@/api", () => ({
     settings: {
       getSettings,
       updateSettings,
+      sendTestEmail,
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -180,6 +184,7 @@ vi.mock("@/composables/useClipboard", () => ({
 
 vi.mock("@/utils/apiError", () => ({
   extractApiErrorMessage: () => "error",
+  extractI18nErrorMessage: () => "error",
 }));
 
 vi.mock("vue-i18n", async () => {
@@ -188,6 +193,7 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.wechatConnect.title": "微信登录",
     "admin.settings.wechatConnect.description": "用于微信开放平台或公众号/小程序的第三方登录配置。",
     "admin.settings.wechatConnect.enabledLabel": "启用微信登录",
+    "admin.settings.smtp.resendAPIKey": "Resend API Key",
     "admin.settings.wechatConnect.enabledHint": "开启后可使用微信第三方登录回调与授权配置。",
     "admin.settings.wechatConnect.appIdLabel": "AppID",
     "admin.settings.wechatConnect.appIdPlaceholder": "微信开放平台 AppID",
@@ -260,6 +266,7 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.openaiExperimentalScheduler.previousResponseWeight": "previous_response 粘性",
     "admin.settings.openaiExperimentalScheduler.sessionStickyWeight": "session_hash 粘性",
     "admin.settings.upstreamBillingProbe.title": "上游倍率自动探测",
+    "admin.settings.upstreamBillingProbe.balanceRecoveryHint": "余额不足 403 充值后自动恢复；人工关闭调度保持关闭。",
     "admin.settings.upstreamBillingProbe.description": "定期获取 OpenAI API Key 所连接上游 Sub2API 站点声明的计费倍率。",
     "admin.settings.upstreamBillingProbe.enabled": "启用全局自动探测",
     "admin.settings.upstreamBillingProbe.enabledHint": "开启后，仅对账号自身已启用自动检测的账号执行定时探测。",
@@ -446,6 +453,8 @@ const baseSettingsResponse = {
   custom_endpoints: [],
   frontend_url: "",
   smtp_host: "",
+  email_provider: "smtp",
+  resend_api_key_configured: false,
   smtp_port: 587,
   smtp_username: "",
   smtp_password_configured: false,
@@ -601,6 +610,8 @@ function mountView() {
   return mount(SettingsView, {
     global: {
       stubs: {
+        teleport: true,
+        ThemeCustomizer: true,
         AppLayout: AppLayoutStub,
         Select: SelectStub,
         Toggle: ToggleStub,
@@ -679,6 +690,154 @@ describe("admin SettingsView email domain quota copy", () => {
     expect(zhQuotaHint).toContain("关闭时非白名单域名直接拒绝");
     expect(enQuotaHint).toContain("one account");
     expect(enQuotaHint).toContain("When disabled");
+  });
+});
+
+describe("admin SettingsView Resend provider", () => {
+  beforeEach(() => {
+    localStorage.removeItem("sub2api:new-feature-notices:v1:41");
+    let saved = {
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      email_provider: "smtp",
+      resend_api_key_configured: false,
+    };
+    getSettings.mockReset().mockImplementation(async () => structuredClone(saved));
+    updateSettings.mockReset().mockImplementation(async (payload) => {
+      const publicPayload = JSON.parse(JSON.stringify(payload));
+      const configured = saved.resend_api_key_configured || Boolean(publicPayload.resend_api_key);
+      // The server never echoes write-only secrets in PUT or GET responses.
+      delete publicPayload.resend_api_key;
+      delete publicPayload.smtp_password;
+      saved = { ...saved, ...publicPayload, resend_api_key_configured: configured };
+      return structuredClone(saved);
+    });
+    sendTestEmail.mockReset().mockResolvedValue({ message: "Fixture test email accepted" });
+    getWebSearchEmulationConfig.mockResolvedValue({ enabled: false, providers: [] });
+    updateWebSearchEmulationConfig.mockResolvedValue({ enabled: false, providers: [] });
+    getGroups.mockResolvedValue([]);
+    getProviders.mockResolvedValue({ data: [] });
+    fetchPublicSettings.mockResolvedValue(undefined);
+    adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it('persists the error balance display mode and resolves its settings anchor', async () => {
+    settingsRoute.query = { tab: 'features' };
+    settingsRoute.hash = '#settings-section-error-requests';
+    const wrapper = mountView();
+    await flushPromises();
+    const selector = '[name="error-requests-balance-mode"]';
+    expect(wrapper.get<HTMLInputElement>(`${selector}[value="hide"]`).element.checked).toBe(true);
+    await wrapper.get(`${selector}[value="collapse"]`).setValue();
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ error_requests_balance_mode: 'collapse' }));
+    wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    expect(reloaded.get<HTMLInputElement>(`${selector}[value="collapse"]`).element.checked).toBe(true);
+    expect(reloaded.get('#settings-section-error-requests').isVisible()).toBe(true);
+  });
+
+  async function openEmailTab(wrapper: ReturnType<typeof mountView>) {
+    await wrapper.get('#settings-tab-email').trigger('click');
+    await flushPromises();
+  }
+
+  it("saves explicit provider/key, clears the key, reloads configured-only, omits blank saves, and tests saved or replacement keys", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openEmailTab(wrapper);
+    expect(wrapper.find('[data-testid="resend-api-key"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="email-provider-select"]').setValue('resend');
+    const key = wrapper.get<HTMLInputElement>('[data-testid="resend-api-key"]');
+    expect(key.attributes('type')).toBe('password');
+    await key.setValue('re_fictional_first');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings.mock.calls[0]![0]).toMatchObject({ email_provider: 'resend', resend_api_key: 're_fictional_first' });
+    expect(key.element.value).toBe('');
+    expect(key.attributes('placeholder')).toBe('admin.settings.smtp.resendKeyConfiguredPlaceholder');
+    const response = await getSettings();
+    expect(response).toMatchObject({ email_provider: 'resend', resend_api_key_configured: true });
+    expect(response).not.toHaveProperty('resend_api_key');
+    expect(JSON.stringify(response)).not.toContain('re_fictional_first');
+    wrapper.unmount();
+
+    const reloaded = mountView();
+    await flushPromises();
+    await openEmailTab(reloaded);
+    expect(reloaded.get<HTMLSelectElement>('[data-testid="email-provider-select"]').element.value).toBe('resend');
+    const reloadedKey = reloaded.get<HTMLInputElement>('[data-testid="resend-api-key"]');
+    expect(reloadedKey.element.value).toBe('');
+    expect(reloadedKey.attributes('placeholder')).toBe('admin.settings.smtp.resendKeyConfiguredPlaceholder');
+    await reloaded.get('form').trigger('submit');
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    const blankSave = JSON.parse(JSON.stringify(updateSettings.mock.calls[1]![0]));
+    expect(blankSave.email_provider).toBe('resend');
+    expect(blankSave).not.toHaveProperty('resend_api_key');
+    expect(await getSettings()).toMatchObject({ resend_api_key_configured: true });
+
+    const testCard = reloaded.get('#settings-section-test-email').element.closest('.card')!;
+    const recipient = reloaded.findAll('input').find(node => testCard.contains(node.element) && node.attributes('type') === 'email')!;
+    const send = reloaded.findAll('button').find(node => testCard.contains(node.element))!;
+    await recipient.setValue('recipient@example.net');
+    await send.trigger('click');
+    await flushPromises();
+    expect(sendTestEmail).toHaveBeenCalledTimes(1);
+    const savedKeyTest = JSON.parse(JSON.stringify(sendTestEmail.mock.calls[0]![0]));
+    expect(savedKeyTest).toMatchObject({ email: 'recipient@example.net', email_provider: 'resend' });
+    expect(savedKeyTest).not.toHaveProperty('resend_api_key');
+    await reloadedKey.setValue('re_fictional_replacement');
+    await send.trigger('click');
+    await flushPromises();
+    expect(sendTestEmail).toHaveBeenCalledTimes(2);
+    expect(sendTestEmail.mock.calls[1]![0]).toMatchObject({ email: 'recipient@example.net', email_provider: 'resend', resend_api_key: 're_fictional_replacement' });
+    expect(await getSettings()).not.toHaveProperty('resend_api_key');
+  });
+
+  it.each([0, 1])("dismisses Resend at entry %s and preserves A/B/C notice persistence", async (index) => {
+    const old = NEW_FEATURE_NOTICES.protocolFeatureSwitches;
+    localStorage.setItem('sub2api:new-feature-notices:v1:41', JSON.stringify([old]));
+    const wrapper = mountView();
+    await flushPromises();
+    await openEmailTab(wrapper);
+
+    const provider = wrapper.get<HTMLSelectElement>('[data-testid="email-provider-select"]');
+    expect(provider.element.value).toBe("smtp");
+    await provider.setValue("resend");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="resend-api-key"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("Resend API Key");
+    const emailNoticeBadges = () => wrapper.findAllComponents(NewFeatureBadge)
+      .filter((badge) => badge.props("noticeId") === NEW_FEATURE_NOTICES.resendEmailProvider)
+      .flatMap((badge) => badge.findAll('[data-testid="new-feature-badge"]'));
+    expect(emailNoticeBadges()).toHaveLength(2);
+    await emailNoticeBadges()[index]!.trigger("click");
+    await flushPromises();
+    expect(emailNoticeBadges()).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem("sub2api:new-feature-notices:v1:41") ?? "[]"))
+      .toContain(NEW_FEATURE_NOTICES.resendEmailProvider);
+    wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    await openEmailTab(reloaded);
+    expect(reloaded.findAllComponents(NewFeatureBadge)
+      .filter(b => [old, NEW_FEATURE_NOTICES.resendEmailProvider].includes(b.props('noticeId')))
+      .flatMap(b => b.findAll('[data-testid="new-feature-badge"]'))).toHaveLength(0);
+    const future = mount(NewFeatureBadge, { props: { noticeId: 'fixture-future-mail-provider-C', userId: 41 }, global: { plugins: [createPinia()] } });
+    expect(future.find('[data-testid="new-feature-badge"]').exists()).toBe(true);
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("registers the new notice separately and provides English and Chinese setup guidance", () => {
+    expect(NEW_FEATURE_NOTICES.resendEmailProvider).toBe("resend-transactional-email-provider-v1");
+    expect(zhSettings.settings.smtp.resendHint).toContain("验证发件域名");
+    expect(enSettings.settings.smtp.resendHint).toContain("verify the sender domain");
+    expect(zhSettings.settings.smtp.resendKeyConfiguredHint).toContain("留空");
+    expect(enSettings.settings.smtp.resendKeyConfiguredHint).toContain("Leave empty");
   });
 });
 
@@ -913,8 +1072,8 @@ describe("admin SettingsView payment visible method controls", () => {
     const tabBadge = (tab: string) => wrapper.find(`#settings-tab-${tab} + [data-testid="new-feature-badge"]`);
     const tabBar = wrapper.get(".settings-tabs").element;
 
-    expect(["features", "gateway", "payment"].filter((tab) => tabBadge(tab).exists())).toHaveLength(3);
-    expect(tabBadge("email").exists()).toBe(false);
+    expect(["features", "gateway", "payment", "email"].filter((tab) => tabBadge(tab).exists())).toHaveLength(4);
+    expect(tabBadge("email").exists()).toBe(true);
     expect(tabBar.querySelector("[style]")).toBeNull();
     expect(tabBar.querySelector(".absolute")).toBeNull();
 
@@ -1596,6 +1755,26 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(getOpenAIResponseHeaderTimeoutSettings).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="openai-header-timeout-save"]').exists()).toBe(true);
     expect(updateOpenAIResponseHeaderTimeoutSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the site theme panel on the appearance tab without the settings save button", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.findComponent(ThemeCustomizer).exists()).toBe(false);
+
+    const tab = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.appearance"));
+    expect(tab).toBeDefined();
+    await tab!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.findComponent(ThemeCustomizer).exists()).toBe(true);
+    const save = wrapper
+      .findAll('button[type="submit"]')
+      .find((node) => node.text().includes("admin.settings.saveSettings"));
+    expect(save?.isVisible()).toBe(false);
+    wrapper.unmount();
   });
 
   it("renders panel rate limit card and saves settings", async () => {
@@ -2351,6 +2530,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const card = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
     expect(card.isVisible()).toBe(true);
     expect(card.text()).toContain("上游倍率自动探测");
+    expect(card.get('[data-testid="upstream-balance-recovery-hint"]').text()).toContain("人工关闭调度保持关闭");
     expect(
       (card.get('[data-testid="upstream-billing-probe-enabled"]').element as HTMLInputElement)
         .checked,
@@ -3057,7 +3237,7 @@ describe("admin SettingsView platform quota matrix", () => {
     expect(html).toContain("typesafe");
   });
 
-  it("保存时 updateSettings payload 应包含嵌套 default_platform_quotas 对象（含全 6 平台）", async () => {
+  it("保存时 updateSettings payload 应包含嵌套 default_platform_quotas 对象（含全平台）", async () => {
     const wrapper = mountView();
     await flushPromises();
     await openUsersTab(wrapper);
@@ -3085,6 +3265,41 @@ describe("admin SettingsView platform quota matrix", () => {
     // 不应存在旧扁平字段
     expect(payload).not.toHaveProperty("default_platform_quota_anthropic_daily");
     expect(payload).not.toHaveProperty("default_platform_quota_openai_weekly");
+  });
+
+  it("预置 ollama_cloud/kimi 等新平台默认配额后不做修改直接保存，payload 仍包含（整体替换不丢行）", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      default_platform_quotas: {
+        anthropic:   { daily: 5, weekly: null, monthly: null },
+        ollama_cloud: { daily: 3, weekly: 30, monthly: 300 },
+        kimi:         { daily: 1, weekly: null, monthly: null },
+        zhipu:        { daily: null, weekly: 2, monthly: null },
+        deepseek:     { daily: null, weekly: null, monthly: 4 },
+        minimax:      { daily: 0.5, weekly: null, monthly: null },
+        opencode_go:  { daily: 0.6, weekly: 6, monthly: 60 },
+      },
+    });
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    const payload = updateSettings.mock.calls.at(-1)![0] as Record<string, unknown>;
+    const quotas = payload["default_platform_quotas"] as Record<string, Record<string, unknown>>;
+
+    // 整体替换语义下，这些平台配额行必须原样出现在提交 payload 中
+    expect(quotas["ollama_cloud"]).toEqual({ daily: 3, weekly: 30, monthly: 300 });
+    expect(quotas["kimi"]).toEqual({ daily: 1, weekly: null, monthly: null });
+    expect(quotas["zhipu"]).toEqual({ daily: null, weekly: 2, monthly: null });
+    expect(quotas["deepseek"]).toEqual({ daily: null, weekly: null, monthly: 4 });
+    expect(quotas["minimax"]).toEqual({ daily: 0.5, weekly: null, monthly: null });
+    expect(quotas["opencode_go"]).toEqual({ daily: 0.6, weekly: 6, monthly: 60 });
+    // 已知平台不受影响
+    expect(quotas["anthropic"]).toEqual({ daily: 5, weekly: null, monthly: null });
   });
 
   it("加载后 form.default_platform_quotas 含全 6 平台，从嵌套 JSON 正确读取数值", async () => {

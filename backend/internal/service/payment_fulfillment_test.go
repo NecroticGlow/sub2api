@@ -746,7 +746,7 @@ func TestFulfillmentLeaseVersionRejectsStaleWorker(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, firstLease)
 
-	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetUpdatedAt(staleAt).Save(ctx)
+	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetUpdatedAt(staleAt.UTC()).Save(ctx)
 	require.NoError(t, err)
 	time.Sleep(time.Millisecond)
 	staleOrder, err := client.PaymentOrder.Get(ctx, order.ID)
@@ -872,7 +872,7 @@ func TestExecuteBalanceFulfillmentRecoversAfterRedeemWithoutCreditingAgain(t *te
 		ClearPlanID().
 		ClearSubscriptionGroupID().
 		ClearSubscriptionDays().
-		SetUpdatedAt(staleAt).
+		SetUpdatedAt(staleAt.UTC()).
 		Save(ctx)
 	require.NoError(t, err)
 
@@ -1046,7 +1046,7 @@ func TestExecuteSubscriptionFulfillmentRecoversCommittedAssignmentWithoutExtendi
 	// must make replay a no-op for the subscription entitlement.
 	_, err = client.PaymentOrder.UpdateOneID(order.ID).
 		SetStatus(OrderStatusRecharging).
-		SetUpdatedAt(staleAt).
+		SetUpdatedAt(staleAt.UTC()).
 		ClearCompletedAt().
 		Save(ctx)
 	require.NoError(t, err)
@@ -1105,7 +1105,9 @@ func createPaymentFulfillmentSubscriptionOrder(
 		SetExpiresAt(time.Now().Add(time.Hour)).
 		SetClientIP("127.0.0.1").
 		SetSrcHost("api.example.com").
-		SetUpdatedAt(updatedAt).
+		// SQLite stores fixture timestamps as text; use the same UTC
+		// representation as the production lease comparison and writes.
+		SetUpdatedAt(updatedAt.UTC()).
 		Save(ctx)
 	require.NoError(t, err)
 	return order
@@ -1293,3 +1295,46 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 
 var _ AffiliateRepository = (*paymentFulfillmentAffiliateRepoStub)(nil)
 var _ SettingRepository = (*paymentFulfillmentSettingRepoStub)(nil)
+
+// Reproduces a production incident: the order expired locally, the user then
+// paid on EasyPay's still-open cashier, and the verified success callback
+// arrived six minutes after expiry. It was dropped and never credited.
+func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	expiredAt := time.Now().Add(-6 * time.Minute)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusExpired, expiredAt)
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeBalance).
+		ClearPlanID().
+		ClearSubscriptionGroupID().
+		ClearSubscriptionDays().
+		ClearPaidAt().
+		SetUpdatedAt(expiredAt).
+		Save(ctx)
+	require.NoError(t, err)
+
+	credited := 0.0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID, Balance: 0}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, amount float64) error {
+		credited += amount
+		return nil
+	}
+	redeemService := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{entClient: client, redeemService: redeemService, userRepo: userRepo}
+
+	err = svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		TradeNo: "easypay-late-trade",
+		OrderID: order.OutTradeNo,
+		Amount:  order.PayAmount,
+		Status:  payment.NotificationStatusSuccess,
+	}, payment.TypeAlipay)
+	require.NoError(t, err)
+
+	require.InDelta(t, order.Amount, credited, 1e-8, "a verified payment must be credited however late it arrives")
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+	require.Equal(t, "easypay-late-trade", reloaded.PaymentTradeNo)
+}

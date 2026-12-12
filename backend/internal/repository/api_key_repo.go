@@ -44,6 +44,9 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 }
 
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
+	if key.TeamID != nil {
+		return r.createTeamAPIKey(ctx, key)
+	}
 	if len(key.GroupIDs) > 1 {
 		return r.mutateWithGroups(ctx, key, func(ctx context.Context) error { return r.create(ctx, key) })
 	}
@@ -147,6 +150,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		Select(
 			apikey.FieldID,
 			apikey.FieldUserID,
+			apikey.FieldTeamID,
 			apikey.FieldGroupID,
 			apikey.FieldFallbackGroupID,
 			apikey.FieldName,
@@ -168,6 +172,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		WithUser(func(q *dbent.UserQuery) {
 			q.Select(
 				user.FieldID,
+				user.FieldSubsiteID,
 				user.FieldEmail,
 				user.FieldUsername,
 				user.FieldStatus,
@@ -236,6 +241,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldAllowLive,
 				group.FieldForceOpenaiFast,
 				group.FieldForceOpenaiUltrafast,
+				group.FieldForceOpenaiUltrafastOauthOnly,
+				group.FieldForceOpenaiFastOauthOnly,
 				group.FieldFreeOpenaiFast,
 				group.FieldFreeOpenaiUltrafast,
 				group.FieldDefaultMappedModel,
@@ -503,7 +510,7 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 }
 
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
+	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
 
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
@@ -1030,6 +1037,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 	out := &service.APIKey{
 		ID:                m.ID,
 		UserID:            m.UserID,
+		TeamID:            m.TeamID,
 		Key:               m.Key,
 		Name:              m.Name,
 		Status:            m.Status,
@@ -1089,6 +1097,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		Notes:                      u.Notes,
 		PasswordHash:               u.PasswordHash,
 		Role:                       u.Role,
+		SubsiteID:                  u.SubsiteID,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
@@ -1183,6 +1192,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		AllowLive:                       g.AllowLive,
 		ForceOpenAIFast:                 g.ForceOpenaiFast,
 		ForceOpenAIUltrafast:            g.ForceOpenaiUltrafast,
+		ForceOpenAIUltrafastOAuthOnly:   g.ForceOpenaiUltrafastOauthOnly,
+		ForceOpenAIFastOAuthOnly:        g.ForceOpenaiFastOauthOnly,
 		FreeOpenAIFast:                  g.FreeOpenaiFast,
 		FreeOpenAIUltrafast:             g.FreeOpenaiUltrafast,
 		RequireOAuthOnly:                g.RequireOauthOnly,

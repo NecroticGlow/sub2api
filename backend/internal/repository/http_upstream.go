@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/mod/semver"
 	"golang.org/x/net/http2"
 
@@ -174,6 +176,7 @@ type OpenAIResponseHeaderTimeoutProvider interface {
 
 // 8. 账号并发数与连接池上限对应（账号隔离策略下）
 type httpUpstreamService struct {
+	poolGuard                           *accountPoolErrorGuard
 	upstreamRoutes                      *upstreamroute.Router
 	upstreamRoutesErr                   error
 	cfg                                 *config.Config                      // 全局配置
@@ -212,6 +215,17 @@ func ProvideHTTPUpstream(cfg *config.Config, settings *service.SettingService) s
 	return newHTTPUpstream(cfg, settings)
 }
 
+func ProvideHTTPUpstreamWithPoolGuard(cfg *config.Config, settings *service.SettingService, db *sql.DB, rdb *redis.Client, accounts service.AccountRepository) service.HTTPUpstream {
+	upstream := ProvideHTTPUpstream(cfg, settings)
+	up, ok := upstream.(*httpUpstreamService)
+	if !ok {
+		return upstream
+	}
+	up.poolGuard = newAccountPoolErrorGuard(db, rdb, cfg.Database.DBName, accounts)
+	up.poolGuard.collectOnly = !cfg.RunsBackgroundJobs()
+	return up
+}
+
 func newHTTPUpstream(cfg *config.Config, provider OpenAIResponseHeaderTimeoutProvider) service.HTTPUpstream {
 	s := &httpUpstreamService{
 		cfg:                                 cfg,
@@ -221,9 +235,7 @@ func newHTTPUpstream(cfg *config.Config, provider OpenAIResponseHeaderTimeoutPro
 	if cfg != nil {
 		s.upstreamRoutes, s.upstreamRoutesErr = upstreamroute.New(cfg.Gateway.UpstreamRouting)
 	}
-	if cfg != nil && (cfg.HasAstraRoutingLoader() || cfg.Gateway.CodexGatewayPin.Enabled) {
-		return &astraRoutingUpstream{delegate: s, cfg: cfg}
-	}
+
 	return s
 }
 
@@ -244,6 +256,10 @@ func newHTTPUpstream(cfg *config.Config, provider OpenAIResponseHeaderTimeoutPro
 //   - 调用方必须关闭 resp.Body，否则会导致 inFlight 计数泄漏
 //   - inFlight > 0 的客户端不会被淘汰，确保活跃请求不被中断
 func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	// Reject blocked/invalid proxy routes before host validation can resolve DNS.
+	if _, _, err := proxyurl.Parse(proxyURL); err != nil {
+		return nil, err
+	}
 	if req != nil {
 		if err := service.ValidateOAuth429Upstream(req, accountID); err != nil {
 			return nil, err
@@ -255,6 +271,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	if req != nil {
 		requestcapture.FromContext(req.Context()).BindAccount(accountID)
 		req = req.WithContext(requestcapture.WithAccount(req.Context(), accountID))
+		if s.poolGuard != nil {
+			req = req.WithContext(context.WithValue(req.Context(), poolGuardContextKey{}, poolGuardRequest{guard: s.poolGuard, caller: req.Context()}))
+		}
 	}
 	applyGrokCLIProxyHeaders(req)
 	if err := s.validateRequestHost(req); err != nil {
@@ -282,8 +301,10 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 		return nil, err
 	}
 
-	// 执行请求
+	req = ensureUpstreamResponseBodyState(req)
+	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = s.httpClientWithGzip(client)
 	client = httpClientWithUpstreamPolicies(client, s.wrapUpstreamRequestCompression)
 	var bpsTrace *transportdiag.Trace
 	if profile == service.HTTPUpstreamProfileExcelBPS {
@@ -295,19 +316,21 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	}
 	resp, err := doWithOpenAIPreRequestRetry(client, req, proxyURL, profile)
 	if err != nil {
-		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		if req != nil && req.Context().Err() == nil {
+			s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		}
 		s.recordBPSHTTP2Failure(req.Context(), entry.proxyKey, bpsTrace, err)
 		// 请求失败，立即减少计数
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
 		return nil, err
 	}
-	s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
 	if bpsTrace != nil && bpsTrace.NegotiatedHTTP2() {
 		resp.Body = &bpsFeedbackBody{ReadCloser: resp.Body, trace: bpsTrace, failed: func(err error) {
 			s.recordBPSHTTP2Failure(req.Context(), entry.proxyKey, bpsTrace, err)
 		}}
 	}
+	s.trackOpenAIHTTP2ReadFailures(resp, req, profile, entry)
 
 	// 包装响应体，在关闭时自动减少计数并更新时间戳
 	// 这确保了流式响应（如 SSE）在完全读取前不会被淘汰
@@ -324,6 +347,10 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 // profile 为 nil 时不启用 TLS 指纹，行为与 Do 方法相同。
 // profile 非 nil 时使用指定的 Profile 进行 TLS 指纹伪装。
 func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	// Reject blocked/invalid proxy routes before host validation can resolve DNS.
+	if _, _, err := proxyurl.Parse(proxyURL); err != nil {
+		return nil, err
+	}
 	if req != nil {
 		if err := service.ValidateOAuth429Upstream(req, accountID); err != nil {
 			return nil, err
@@ -343,6 +370,9 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	if req != nil {
 		requestcapture.FromContext(req.Context()).BindAccount(accountID)
 		req = req.WithContext(requestcapture.WithAccount(req.Context(), accountID))
+		if s.poolGuard != nil {
+			req = req.WithContext(context.WithValue(req.Context(), poolGuardContextKey{}, poolGuardRequest{guard: s.poolGuard, caller: req.Context()}))
+		}
 	}
 	applyGrokCLIProxyHeaders(req)
 	upstreamProfile := service.HTTPUpstreamProfileDefault
@@ -381,16 +411,22 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		return nil, err
 	}
 
+	req = ensureUpstreamResponseBodyState(req)
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = s.httpClientWithGzip(client)
 	client = httpClientWithUpstreamPolicies(client, s.wrapUpstreamRequestCompression)
 	resp, err := doWithOpenAIPreRequestRetry(client, req, proxyURL, upstreamProfile)
 	if err != nil {
+		if req != nil && req.Context().Err() == nil {
+			s.recordOpenAIHTTP2Failure(upstreamProfile, entry.protocolMode, entry.proxyKey, err)
+		}
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
 		slog.Debug("tls_fingerprint_request_failed", "account_id", accountID, "error", err)
 		return nil, err
 	}
 
+	s.trackOpenAIHTTP2ReadFailures(resp, req, upstreamProfile, entry)
 	resp.Body = wrapTrackedBody(resp.Body, func() {
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
@@ -399,9 +435,85 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	return resp, nil
 }
 
+func (s *httpUpstreamService) trackOpenAIHTTP2ReadFailures(resp *http.Response, req *http.Request, profile service.HTTPUpstreamProfile, entry *upstreamClientEntry) {
+	if s == nil || resp == nil || req == nil || entry == nil ||
+		profile != service.HTTPUpstreamProfileOpenAI || entry.protocolMode != upstreamProtocolModeOpenAIH2 {
+		return
+	}
+	if openAIHTTP2ResponseBodyIsEmpty(resp, req) {
+		if req.Context().Err() == nil {
+			s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
+		}
+		return
+	}
+	if resp.Body == nil {
+		return
+	}
+	ctx := req.Context()
+	resp.Body = &openAIHTTP2FeedbackBody{ReadCloser: resp.Body, onReadDone: func(err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, io.EOF) {
+			s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
+		} else {
+			s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		}
+	}}
+}
+
+type upstreamResponseBodyStateKey struct{}
+
+type upstreamResponseBodyState struct {
+	response *http.Response
+	empty    bool
+}
+
+func ensureUpstreamResponseBodyState(req *http.Request) *http.Request {
+	if req == nil {
+		return nil
+	}
+	if _, ok := req.Context().Value(upstreamResponseBodyStateKey{}).(*upstreamResponseBodyState); ok {
+		return req
+	}
+	state := &upstreamResponseBodyState{}
+	return req.WithContext(context.WithValue(req.Context(), upstreamResponseBodyStateKey{}, state))
+}
+
+// Observe before body wrappers and net/http's nil-body normalization. The same
+// response can cross both regional and outer transports; retain its raw state,
+// while allowing a redirect's next response to replace the previous observation.
+func observeUpstreamResponseBody(req *http.Request, resp *http.Response) {
+	if req == nil || resp == nil {
+		return
+	}
+	state, _ := req.Context().Value(upstreamResponseBodyStateKey{}).(*upstreamResponseBodyState)
+	if state == nil || state.response == resp {
+		return
+	}
+	state.empty = resp.Body == nil || resp.Body == http.NoBody
+	state.response = resp
+}
+
+func openAIHTTP2ResponseBodyIsEmpty(resp *http.Response, req *http.Request) bool {
+	if resp == nil {
+		return false
+	}
+	if req != nil {
+		if state, _ := req.Context().Value(upstreamResponseBodyStateKey{}).(*upstreamResponseBodyState); state != nil && state.response == resp {
+			return state.empty
+		}
+	}
+	if body, ok := resp.Body.(*cancelOnCloseBody); ok {
+		return body.ReadCloser == nil || body.ReadCloser == http.NoBody
+	}
+	return resp.Body == nil || resp.Body == http.NoBody
+}
+
 // doUpstreamRequest owns cancellation for one attempt, without cancelling the
 // caller's context (which may be detached for billing or reused for retries).
 func doUpstreamRequest(client *http.Client, req *http.Request) (result *http.Response, resultErr error) {
+	req = ensureUpstreamResponseBodyState(req)
 	req, timingTrace := requesttiming.StartTransport(req)
 	defer func() { timingTrace.Response(result, resultErr) }()
 	_, observeCapture := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, requestcapture.AccountFromContext(req.Context()))
@@ -413,12 +525,15 @@ func doUpstreamRequest(client *http.Client, req *http.Request) (result *http.Res
 		cancel()
 		return resp, err
 	}
+	observeUpstreamResponseBody(req, resp)
 	timingTrace.Headers(resp)
 	requesttiming.Encoding(req.Context(), resp)
 	if !resp.Uncompressed {
 		resp.Body = requesttiming.WrapStage(req.Context(), resp.Body, "raw_body_first")
 	}
-	decompressResponseBody(resp)
+	if !service.HTTPUpstreamPayloadPreserved(req.Context()) {
+		decompressResponseBody(resp)
+	}
 	// A retained encoding means decompression was unsupported or failed.
 	if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding == "" || strings.EqualFold(encoding, "identity") {
 		resp.Body = requesttiming.WrapStage(req.Context(), resp.Body, "decoded_body_first")
@@ -1294,6 +1409,7 @@ func isOpenAIHTTP2CompatibilityError(err error) bool {
 	markers := []string{
 		"alpn",
 		"no application protocol",
+		"client connection lost",
 		"protocol error",
 		"stream error",
 		"goaway",
@@ -1350,7 +1466,14 @@ func (s *httpUpstreamService) recordOpenAIHTTP2Failure(profile service.HTTPUpstr
 		return
 	}
 	state := s.getOrCreateOpenAIHTTP2FallbackState(proxyKey)
-	activated, until := state.recordFailure(time.Now(), settings.fallbackErrorThreshold, settings.fallbackWindow, settings.fallbackTTL)
+	threshold := settings.fallbackErrorThreshold
+	if strings.Contains(strings.ToLower(err.Error()), "http2: client connection lost") {
+		// A lost HTTP/2 connection is a concrete transport failure, not a
+		// protocol negotiation error. One occurrence is enough to stop sending
+		// subsequent requests over the affected proxy's shared H2 connection.
+		threshold = 1
+	}
+	activated, until := state.recordFailure(time.Now(), threshold, settings.fallbackWindow, settings.fallbackTTL)
 	if activated {
 		slog.Warn("openai_http2_proxy_fallback_activated",
 			"proxy", safeUpstreamPoolID(proxyKey),
@@ -1551,10 +1674,24 @@ func newUpstreamDialer() *net.Dialer {
 //   - MaxConnsPerHost: 每主机最大连接数（达到后新请求等待）
 //   - IdleConnTimeout: 空闲连接超时（超时后关闭）
 //   - ResponseHeaderTimeout: 等待响应头超时（不影响流式传输）
+var (
+	upstreamTLSSessionCache = tls.NewLRUClientSessionCache(4096)
+	upstreamGzipReaderPool  = sync.Pool{}
+)
+
+const (
+	upstreamTransportReadBufferSize  = 32 * 1024
+	upstreamTransportWriteBufferSize = 32 * 1024
+)
+
 func buildUpstreamTransport(settings poolSettings, proxyURL *url.URL, protocolMode string) (*http.Transport, error) {
 	transport := &http.Transport{
 		DialContext:           newUpstreamDialer().DialContext,
+		TLSClientConfig:       &tls.Config{ClientSessionCache: upstreamTLSSessionCache},
 		TLSHandshakeTimeout:   defaultUpstreamTLSHandshakeTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		ReadBufferSize:        upstreamTransportReadBufferSize,
+		WriteBufferSize:       upstreamTransportWriteBufferSize,
 		MaxIdleConns:          settings.maxIdleConns,
 		MaxIdleConnsPerHost:   settings.maxIdleConnsPerHost,
 		MaxConnsPerHost:       settings.maxConnsPerHost,
@@ -1680,6 +1817,33 @@ type trackedBody struct {
 	onClose       func() // 关闭时的回调函数
 }
 
+type openAIHTTP2FeedbackBody struct {
+	io.ReadCloser
+	once       sync.Once
+	onReadDone func(error)
+}
+
+func (b *openAIHTTP2FeedbackBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		// Only a complete body is success. Headers, partial reads and errors
+		// must preserve the window for subsequent H2 compatibility failures.
+		b.once.Do(func() {
+			if b.onReadDone != nil {
+				b.onReadDone(err)
+			}
+		})
+	}
+	return n, err
+}
+
+func (b *openAIHTTP2FeedbackBody) Close() error {
+	// Close can unblock an active Read. An abandoned body is neither success
+	// nor a proxy failure, regardless of the error that Read then returns.
+	b.once.Do(func() {})
+	return b.ReadCloser.Close()
+}
+
 // Close 关闭响应体并执行回调
 // 使用 sync.Once 确保回调只执行一次
 func (b *trackedBody) Close() error {
@@ -1722,11 +1886,20 @@ func decompressResponseBody(resp *http.Response) {
 	var reader io.Reader
 	switch ce {
 	case "gzip":
-		gr, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return // 解压失败，保持原样
+		var gr *gzip.Reader
+		if pooled, ok := upstreamGzipReaderPool.Get().(*gzip.Reader); ok && pooled != nil {
+			if err := pooled.Reset(resp.Body); err == nil {
+				gr = pooled
+			}
 		}
-		reader = gr
+		if gr == nil {
+			var err error
+			gr, err = gzip.NewReader(resp.Body)
+			if err != nil {
+				return // 解压失败，保持原样
+			}
+		}
+		reader = &pooledGzipResponseReader{Reader: gr}
 	case "br":
 		reader = brotli.NewReader(resp.Body)
 	case "deflate":
@@ -1756,6 +1929,23 @@ func decompressResponseBody(resp *http.Response) {
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Del("Content-Length") // 解压后长度不确定
 	resp.ContentLength = -1
+}
+
+type pooledGzipResponseReader struct {
+	*gzip.Reader
+	closeOnce sync.Once
+}
+
+func (r *pooledGzipResponseReader) Close() error {
+	var err error
+	r.closeOnce.Do(func() {
+		if r.Reader != nil {
+			err = r.Reader.Close()
+			upstreamGzipReaderPool.Put(r.Reader)
+			r.Reader = nil
+		}
+	})
+	return err
 }
 
 type zstdResponseReader struct {

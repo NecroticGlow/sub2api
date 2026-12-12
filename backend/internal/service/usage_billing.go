@@ -18,6 +18,9 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	FundingLeaseID     string                `json:"funding_lease_id,omitempty"`
+	TeamID             *int64                `json:"team_id,omitempty"`
+	AgentPricing       *AgentBillingSnapshot `json:"AgentPricing,omitempty"`
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -144,8 +147,14 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 		c.APIKeyRateLimitCost,
 		c.AccountQuotaCost,
 	)
+	if a := c.AgentPricing; a != nil {
+		raw += fmt.Sprintf("|agent:%d:%d:%.6f:%.6f:%.8f:%.8f:%.8f", a.AgentUserID, a.GroupID, a.PurchaseMultiplier, a.SellMultiplier, a.BaseCost, a.PurchaseAmount, a.CommissionAmount)
+	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
@@ -189,6 +198,8 @@ type UsageBillingApplyResult struct {
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
 type BatchImageBalanceHoldCommand struct {
+	TeamID             *int64
+	AgentPricing       *AgentBillingSnapshot
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -225,6 +236,12 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 	)
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
+	}
+	if c.AgentPricing != nil {
+		raw += fmt.Sprintf("|site:%d:%d:%.6f:%.6f", valueOrZero(c.AgentPricing.SubsiteID), c.AgentPricing.AgentUserID, c.AgentPricing.PurchaseMultiplier, c.AgentPricing.SellMultiplier)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
