@@ -44,6 +44,48 @@ afterEach(() => {
 })
 
 describe('CC Switch import model discovery', () => {
+  it.each(['deepseek', 'grok'])('offers both new clients and keeps Gemini last for %s', async platform => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const wrapper = createWrapper(true, key(1, platform))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map(button => button.text())
+    expect(labels.slice(0, 5)).toEqual(['Claude', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity'])
+    expect(labels.indexOf('Gemini')).toBe(platform === 'grok' ? 6 : 5)
+  })
+
+  it('exports the chosen model for each new client and prevents incomplete Antigravity imports', async () => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = createWrapper(true, key(1, 'deepseek'))
+    await flushPromises()
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+    await button('DeepSeek Harness').trigger('click')
+    await button('keys.ccsImport.open').trigger('click')
+    let params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe('dsh')
+    expect(params.get('model')).toBe('deepseek-chat')
+    expect(params.get('endpoint')).toBe('https://wanwuplus.com/v1')
+
+    await button('Antigravity').trigger('click')
+    expect(button('keys.ccsImport.open').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="ccs-context-window"]').setValue('131072')
+    await wrapper.get('[data-testid="ccs-max-output"]').setValue('8192')
+    expect(button('keys.ccsImport.open').attributes('disabled')).toBeUndefined()
+    await button('keys.ccsImport.open').trigger('click')
+    params = new URL(String(open.mock.calls[1][0])).searchParams
+    expect(params.get('app')).toBe('agy')
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('model')).toBe('deepseek-chat')
+    expect(params.get('endpoint')).toBe('https://wanwuplus.com')
+    expect(JSON.parse(atob(params.get('config')!)).gateway.modelOptions['deepseek-chat'].maxTokens).toBe(131072)
+    mainSelect(wrapper).vm.$emit('update:modelValue', 'gpt-6-astra')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ccs-context-window"]').exists()).toBe(false)
+    expect(button('keys.ccsImport.open').attributes('disabled')).toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    open.mockRestore()
+  })
+
   it('loads the selected key through the panel endpoint without a raw key fetch', async () => {
     fetchMock.mockResolvedValue(response({ data: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6-astra' }] }))
     const wrapper = createWrapper()

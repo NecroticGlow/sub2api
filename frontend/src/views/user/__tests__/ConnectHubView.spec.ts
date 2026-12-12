@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import type { ApiKey, Group } from '@/types'
 import ConnectHubView from '../ConnectHubView.vue'
 import UseKeyModal from '@/components/keys/UseKeyModal.vue'
+import CcSwitchImportModal from '@/components/keys/CcSwitchImportModal.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 
@@ -25,7 +26,7 @@ async function render(url = '/connect', pinia = createPinia()) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/connect', component: ConnectHubView }, { path: '/keys', component: { template: '<div />' } }] })
   await router.push(url)
   await router.isReady()
-  const wrapper = mount(ConnectHubView, { global: { plugins: [pinia, router], stubs: { AppLayout: { template: '<main><slot /></main>' }, UseKeyModal: true } } })
+  const wrapper = mount(ConnectHubView, { global: { plugins: [pinia, router], stubs: { AppLayout: { template: '<main><slot /></main>' }, UseKeyModal: true, CcSwitchImportModal: true } } })
   await flushPromises()
   return { wrapper, router, pinia }
 }
@@ -73,20 +74,30 @@ describe('Connection hub (upstream SEC-3/5/11 scenarios adapted to native Key AP
     expect(wrapper.get('[data-testid="connect-agent-card-codex"]').attributes('aria-pressed')).toBe('true')
     expect(wrapper.html()).not.toContain('fixture-only')
   })
-  it('imports only on an explicit click and clears help on key changes (source SEC-3)', async () => {
+  it('opens the shared CCS chooser on an explicit click and clears it on key changes (source SEC-3)', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const { wrapper } = await render()
     await pickClient(wrapper, 'ccswitch')
     await wrapper.get('select#connect-key').setValue('2')
     expect(open).not.toHaveBeenCalled()
     await wrapper.get('[data-testid="connect-import"]').trigger('click')
-    const url = new URL(String(open.mock.calls[0][0]))
-    expect(url.protocol).toBe('ccswitch:')
-    expect(url.searchParams.get('apiKey')).toBe('fixture-only-2')
-    expect(url.searchParams.get('app')).toBe('codex')
-    expect(wrapper.find('[data-testid="connect-import-help"]').exists()).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    expect(wrapper.getComponent(CcSwitchImportModal).props()).toMatchObject({
+      show: true, apiKey: { id: 2, key: 'fixture-only-2' }, publicSettings: { site_name: 'Fictional site' }
+    })
     await wrapper.get('select#connect-key').setValue('1')
-    expect(wrapper.find('[data-testid="connect-import-help"]').exists()).toBe(false)
+    expect(wrapper.findComponent(CcSwitchImportModal).exists()).toBe(false)
+  })
+  it('allows DeepSeek keys into the same CCS chooser', async () => {
+    mocks.list.mockResolvedValue(result([key(7, 'deepseek')]))
+    const { wrapper } = await render()
+    await pickClient(wrapper, 'ccswitch')
+    await wrapper.get('select#connect-key').setValue('7')
+    await wrapper.get('[data-testid="connect-import"]').trigger('click')
+    expect(wrapper.getComponent(CcSwitchImportModal).props('apiKey')?.group?.platform).toBe('deepseek')
+    wrapper.getComponent(CcSwitchImportModal).vm.$emit('close')
+    await flushPromises()
+    expect(wrapper.findComponent(CcSwitchImportModal).exists()).toBe(false)
   })
   it('honors the public CC Switch visibility setting (source SEC-11)', async () => {
     mocks.settings.mockResolvedValue({ hide_ccs_import_button: true })

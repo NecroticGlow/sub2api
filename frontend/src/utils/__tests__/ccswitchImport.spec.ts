@@ -82,6 +82,58 @@ describe('ccswitchImport utils', () => {
     usageScript: 'return true'
   }
 
+  it.each([
+    ['deepseek', 'openai_chat', '/v1'],
+    ['openai', 'openai_responses', '/v1'],
+    ['anthropic', 'anthropic', '']
+  ] as const)('imports DeepSeek Harness for %s with a supported native protocol', (platform, format, suffix) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, platform, app: 'dsh', model: 'selected-model'
+    }))
+    expect(params.get('app')).toBe('dsh')
+    expect(params.get('apiFormat')).toBe(format)
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + suffix)
+    expect(params.get('model')).toBe('selected-model')
+    expect(params.get('homepage')).toBe(baseInput.homepage)
+    expect(params.get('apiKey')).toBe(baseInput.apiKey)
+  })
+
+  it('imports DeepSeek into the Antigravity client using Chat Completions and explicit budgets', () => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, platform: 'deepseek', app: 'agy', model: 'deepseek-chat',
+      contextWindow: 131072, maxOutputTokens: 8192
+    }))
+    expect(params.get('app')).toBe('agy')
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL)
+    expect(params.get('homepage')).toBe(baseInput.homepage)
+    expect(JSON.parse(atob(params.get('config')!))).toEqual({ gateway: {
+      models: ['deepseek-chat'], defaultModel: 'deepseek-chat',
+      modelOptions: { 'deepseek-chat': { maxTokens: 131072, maxOutputTokens: 8192 } }
+    } })
+  })
+
+  it.each(['gemini', 'antigravity'] as const)('preserves the %s native route for the Antigravity client', platform => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, platform, app: 'agy', model: 'gemini-4-neon'
+    }))
+    expect(params.get('apiFormat')).toBe('gemini_native')
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + (platform === 'antigravity' ? '/antigravity' : ''))
+    expect(params.has('config')).toBe(false)
+  })
+
+  it.each(['dsh', 'agy'] as const)('rejects an incomplete %s import instead of using a different model', app => {
+    expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app, model: ' ' })).toThrow('model is required')
+  })
+
+  it.each([
+    [undefined, undefined], [8192, 8192], [NaN, 1], [131072, 0], [131072.5, 8192]
+  ])('rejects missing or inconsistent Antigravity limits (%s, %s)', (contextWindow, maxOutputTokens) => {
+    expect(() => buildCcSwitchImportDeeplink({
+      ...baseInput, app: 'agy', model: 'deepseek-chat', contextWindow, maxOutputTokens
+    })).toThrow('token limits')
+  })
+
   it('adds the Codex model parameter for OpenAI imports', () => {
     const params = paramsFromDeeplink(
       buildCcSwitchImportDeeplink({

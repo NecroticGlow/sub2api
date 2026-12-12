@@ -17,8 +17,8 @@ export function supportsConnectClient(key: ApiKey, client: ConnectClient): boole
   const platform = key.group?.platform
   if (!platform || platform === 'typesafe') return false
   if (client === 'ccswitch') {
-    // The existing adapter only defines explicit endpoints for these platforms.
-    return ['anthropic', 'openai', 'gemini', 'antigravity', 'grok'].includes(platform)
+    // These platforms have explicit routes in the shared CCS import adapter.
+    return ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'deepseek'].includes(platform)
   }
   if (client === 'gemini') return platform === 'gemini' || platform === 'antigravity'
   if (client === 'claude' && platform === 'openai') return !!key.group?.allow_messages_dispatch

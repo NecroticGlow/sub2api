@@ -47,6 +47,18 @@
         </div>
       </div>
 
+      <div v-if="needsModelLimits" class="space-y-2">
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.ccsImport.agyLimitsHint') }}</p>
+        <label class="block text-sm">
+          {{ t('keys.ccsImport.contextWindow') }}
+          <input v-model.number="contextWindow" data-testid="ccs-context-window" type="number" min="2" step="1" class="input mt-1" />
+        </label>
+        <label class="block text-sm">
+          {{ t('keys.ccsImport.maxOutputTokens') }}
+          <input v-model.number="maxOutputTokens" data-testid="ccs-max-output" type="number" min="1" step="1" class="input mt-1" />
+        </label>
+      </div>
+
       <template v-if="app === 'claude'">
         <div v-for="field in tieredFields" :key="field.key">
           <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -61,7 +73,7 @@
     <template #footer>
       <div class="flex justify-end space-x-3">
         <button @click="emit('close')" class="btn btn-secondary">{{ t('common.cancel') }}</button>
-        <button @click="handleOpen" :disabled="!mainModel.trim()" class="btn btn-primary">
+        <button @click="handleOpen" :disabled="!canImport" class="btn btn-primary">
           {{ t('keys.ccsImport.open') }}
         </button>
       </div>
@@ -83,6 +95,8 @@ import {
   parseCcSwitchModelIds,
   defaultCcSwitchAppForPlatform,
   defaultCcSwitchModelForPlatform,
+  requiresAgyModelLimits,
+  validCcSwitchModelLimits,
   type CcSwitchApp
 } from '@/utils/ccswitchImport'
 
@@ -97,6 +111,8 @@ const mainModel = ref('')
 const haikuModel = ref('')
 const sonnetModel = ref('')
 const opusModel = ref('')
+const contextWindow = ref<number>()
+const maxOutputTokens = ref<number>()
 const models = ref<string[]>([])
 const loadingModels = ref(false)
 const modelsError = ref('')
@@ -104,6 +120,9 @@ let modelsRequestId = 0
 let modelsController: AbortController | null = null
 const platform = computed(() => props.apiKey?.group?.platform || 'anthropic')
 const modelOptions = computed(() => models.value.map(model => ({ value: model, label: model })))
+const needsModelLimits = computed(() => app.value === 'agy' && !!mainModel.value.trim() && requiresAgyModelLimits(mainModel.value))
+const canImport = computed(() => !!mainModel.value.trim()
+  && (!needsModelLimits.value || validCcSwitchModelLimits(contextWindow.value, maxOutputTokens.value)))
 const tieredFields = computed(() => [
   { key: 'haiku', value: haikuModel },
   { key: 'sonnet', value: sonnetModel },
@@ -113,10 +132,12 @@ const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
   const options: { value: CcSwitchApp; label: string }[] = [
     { value: 'claude', label: 'Claude' },
     { value: 'codex', label: 'Codex' },
-    { value: 'gemini', label: 'Gemini' },
-    { value: 'opencode', label: 'OpenCode' }
+    { value: 'opencode', label: 'OpenCode' },
+    { value: 'dsh', label: 'DeepSeek Harness' },
+    { value: 'agy', label: 'Antigravity' }
   ]
   if (platform.value === 'grok') options.push({ value: 'grokbuild', label: t('keys.ccsImport.grokBuild') })
+  options.push({ value: 'gemini', label: 'Gemini' })
   return options
 })
 
@@ -127,6 +148,8 @@ function resetForm() {
   haikuModel.value = ''
   sonnetModel.value = ''
   opusModel.value = ''
+  contextWindow.value = undefined
+  maxOutputTokens.value = undefined
   models.value = []
   modelsError.value = ''
 }
@@ -213,12 +236,13 @@ function buildUsageScript(): string {
 
 function handleOpen() {
   const row = props.apiKey
-  if (!row || !mainModel.value.trim()) return
+  if (!row || !canImport.value) return
   const deeplink = buildCcSwitchImportDeeplink({
     homepage: window.location.origin, platform: row.group?.platform, app: app.value,
     providerName: providerName.value.trim() || 'sub2api', apiKey: row.key,
     usageScript: buildUsageScript(), model: mainModel.value,
-    haikuModel: haikuModel.value, sonnetModel: sonnetModel.value, opusModel: opusModel.value
+    haikuModel: haikuModel.value, sonnetModel: sonnetModel.value, opusModel: opusModel.value,
+    contextWindow: contextWindow.value, maxOutputTokens: maxOutputTokens.value
   })
   try {
     window.open(deeplink, '_self')

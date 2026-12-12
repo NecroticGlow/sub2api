@@ -8,7 +8,7 @@ export const ANTHROPIC_CC_SWITCH_MODEL = 'claude-opus-4-8'
 export const DEEPSEEK_CC_SWITCH_MODEL = 'deepseek-chat'
 export const CC_SWITCH_PROVIDER_API_BASE_URL = 'https://wanwuplus.com'
 
-export type CcSwitchApp = 'claude' | 'codex' | 'gemini' | 'grokbuild' | 'opencode'
+export type CcSwitchApp = 'claude' | 'codex' | 'gemini' | 'grokbuild' | 'opencode' | 'dsh' | 'agy'
 
 export interface CcSwitchImportDeeplinkInput {
   homepage: string
@@ -21,6 +21,8 @@ export interface CcSwitchImportDeeplinkInput {
   haikuModel?: string
   sonnetModel?: string
   opusModel?: string
+  contextWindow?: number
+  maxOutputTokens?: number
 }
 
 /**
@@ -78,10 +80,28 @@ export function resolveCcSwitchEndpoint(platform: GroupPlatform | undefined | nu
   }
 }
 
+// Antigravity only infers limits for these model families. Other models need
+// explicit client budgets; do not guess upstream capabilities from the model ID.
+export function requiresAgyModelLimits(model: string): boolean {
+  return !/gemini|gpt|claude/i.test(model)
+}
+
+export function validCcSwitchModelLimits(context?: number, output?: number): boolean {
+  return Number.isSafeInteger(context) && Number.isSafeInteger(output)
+    && (output ?? 0) > 0 && (context ?? 0) >= (output ?? 0) * 2
+}
+
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
+  const apiFormat = input.app === 'dsh'
+    ? input.platform === 'anthropic' ? 'anthropic' : input.platform === 'openai' ? 'openai_responses' : 'openai_chat'
+    : input.app === 'agy'
+      ? input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native' : 'openai_chat'
+      : undefined
   const endpoint = input.app === 'opencode'
     ? withV1Endpoint(CC_SWITCH_PROVIDER_API_BASE_URL)
-    : resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL)
+    : input.app === 'dsh' && apiFormat !== 'anthropic'
+      ? withV1Endpoint(resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL))
+      : resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL)
   const homepage = input.homepage.trim().replace(/\/+$/, '')
   const entries: [string, string][] = [
     ['resource', 'provider'], ['app', input.app], ['name', input.providerName],
@@ -90,7 +110,20 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     ['usageScript', btoa(input.usageScript)], ['usageAutoInterval', '30']
   ]
   const model = input.model?.trim()
+  if ((input.app === 'dsh' || input.app === 'agy') && !model) {
+    throw new Error('A model is required for this CC Switch client')
+  }
+  if (apiFormat) entries.push(['apiFormat', apiFormat])
   if (model) entries.splice(2, 0, ['model', model])
+  if (input.app === 'agy' && model && requiresAgyModelLimits(model)) {
+    if (!validCcSwitchModelLimits(input.contextWindow, input.maxOutputTokens)) {
+      throw new Error('Antigravity needs positive token limits with context at least twice the output limit')
+    }
+    entries.push(['config', encodeUtf8Base64(JSON.stringify({ gateway: {
+      models: [model], defaultModel: model,
+      modelOptions: { [model]: { maxTokens: input.contextWindow, maxOutputTokens: input.maxOutputTokens } }
+    } }))])
+  }
   if (input.app === 'claude') {
     for (const [key, value] of [['haikuModel', input.haikuModel], ['sonnetModel', input.sonnetModel], ['opusModel', input.opusModel]] as const) {
       const trimmed = value?.trim()

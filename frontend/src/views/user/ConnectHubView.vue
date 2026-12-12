@@ -71,13 +71,8 @@
           </dl>
           <p v-if="(selectedKey.group_ids?.length || 0) > 1" class="text-sm text-amber-700 dark:text-amber-300">{{ t('connectHub.multiGroup') }}</p>
           <template v-if="selectedClient === 'ccswitch'">
-            <label v-if="selectedKey.group?.platform === 'antigravity'" class="block text-sm">
-              {{ t('connectHub.importClient') }}
-              <select v-model="ccClient" class="input mt-2 w-full"><option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option></select>
-            </label>
             <p class="text-sm leading-6 text-gray-600 dark:text-gray-400">{{ t('connectHub.importConsent') }}</p>
             <button type="button" class="btn btn-primary min-h-11" data-testid="connect-import" @click="importKey">{{ t('connectHub.import') }}</button>
-            <p v-if="importAttempted" role="status" class="text-sm leading-6 text-gray-600 dark:text-gray-400" data-testid="connect-import-help">{{ t('connectHub.importHelp') }}</p>
           </template>
           <button type="button" class="btn btn-secondary min-h-11" data-testid="connect-manual" @click="openManual">{{ t('connectHub.manual') }}</button>
         </template>
@@ -88,6 +83,8 @@
         :api-key="selectedKey.key" :base-url="settings?.api_base_url || origin" :site-name="settings?.site_name"
         :platform="selectedKey.group?.platform || null" :allow-messages-dispatch="selectedKey.group?.allow_messages_dispatch || false"
         :initial-client="selectedClient === 'ccswitch' ? undefined : selectedClient" @close="showManual = false" />
+      <CcSwitchImportModal v-if="showCcSwitch && selectedKey && canConfigure" :show="showCcSwitch"
+        :api-key="selectedKey" :public-settings="settings" @close="showCcSwitch = false" />
     </div>
   </AppLayout>
 </template>
@@ -100,6 +97,7 @@ import ConnectAgentGrid from '@/components/connect/ConnectAgentGrid.vue'
 import { CONNECT_GUIDES } from '@/data/connectHubGuides'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UseKeyModal from '@/components/keys/UseKeyModal.vue'
+import CcSwitchImportModal from '@/components/keys/CcSwitchImportModal.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
@@ -107,8 +105,6 @@ import { keysAPI } from '@/api/keys'
 import { authAPI } from '@/api/auth'
 import type { ApiKey } from '@/types'
 import { CONNECT_CLIENTS, isConnectKeyUsable, supportsConnectClient, type ConnectClient } from '@/data/connectHub'
-import { buildCcSwitchImportDeeplink, CC_SWITCH_USAGE_SCRIPT, type CcSwitchClientType } from '@/utils/ccswitchImport'
-import { resolveSiteProviderName } from '@/utils/codexQuickConfig'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -123,8 +119,7 @@ const selectedKeyId = ref<number | null>(null)
 const selectedKey = computed(() => keys.value.find(key => key.id === selectedKeyId.value))
 const canConfigure = computed(() => !loading.value && !error.value && !!settings.value && (selectedClient.value !== 'ccswitch' || !settings.value.hide_ccs_import_button) && !!selectedKey.value && isConnectKeyUsable(selectedKey.value) && supportsConnectClient(selectedKey.value, selectedClient.value))
 const showManual = ref(false)
-const ccClient = ref<CcSwitchClientType>('claude')
-const importAttempted = ref(false)
+const showCcSwitch = ref(false)
 const search = ref('')
 const page = ref(1)
 const pageSize = 20
@@ -144,7 +139,7 @@ async function loadKeys() {
   loading.value = true
   error.value = false
   showManual.value = false
-  importAttempted.value = false
+  showCcSwitch.value = false
   try {
     const [result, publicSettings] = await Promise.all([
       keysAPI.list(page.value, pageSize, { search: search.value.trim() }, { signal: controller.signal }),
@@ -181,9 +176,9 @@ async function loadKeys() {
 watch(selectedClient, () => {
   if (selectedKey.value && !supportsConnectClient(selectedKey.value, selectedClient.value)) selectedKeyId.value = null
   showManual.value = false
-  importAttempted.value = false
+  showCcSwitch.value = false
 })
-watch(selectedKeyId, () => { showManual.value = false; importAttempted.value = false; ccClient.value = 'claude' })
+watch(selectedKeyId, () => { showManual.value = false; showCcSwitch.value = false })
 watch(() => auth.user?.id, (_userId, previousUserId) => {
   if (previousUserId !== undefined) preferredKeyId = null
   sequence++
@@ -192,7 +187,7 @@ watch(() => auth.user?.id, (_userId, previousUserId) => {
   settings.value = null
   selectedKeyId.value = null
   showManual.value = false
-  importAttempted.value = false
+  showCcSwitch.value = false
   page.value = 1
   search.value = ''
   loading.value = false
@@ -208,16 +203,6 @@ function openManual() {
 function importKey() {
   const key = selectedKey.value
   if (!canConfigure.value || !key || !isConnectKeyUsable(key) || selectedClient.value !== 'ccswitch') return
-  const deeplink = buildCcSwitchImportDeeplink({
-    baseUrl: settings.value?.api_base_url || origin,
-    platform: key.group?.platform,
-    clientType: key.group?.platform === 'gemini' ? 'gemini' : ccClient.value,
-    providerName: resolveSiteProviderName(settings.value?.site_name),
-    apiKey: key.key,
-    usageScript: CC_SWITCH_USAGE_SCRIPT
-  })
-  // This is an explicit secret export to the local client, never a web fallback.
-  importAttempted.value = true
-  try { window.open(deeplink, '_self') } catch { /* The persistent help also covers unsupported handlers. */ }
+  showCcSwitch.value = true
 }
 </script>
