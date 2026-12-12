@@ -665,6 +665,7 @@ func (s *GatewayService) computeFinalAnthropicBeta(
 				claude.BetaStructuredOutputs,
 				claude.BetaMidConversationToolChanges,
 				claude.BetaInlineTools,
+				claude.BetaThinkingDisplayUpdates,
 			} {
 				if containsBetaToken(clientBeta, token) {
 					incomingBetas = append(incomingBetas, token)

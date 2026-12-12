@@ -772,6 +772,12 @@ func validateClaude55Request(body []byte, model string) error {
 	return nil
 }
 
+// requestsThinkingDisplayUpdates opts a request into preserving signed thinking
+// and context controls rather than repairing them by semantic degradation.
+func requestsThinkingDisplayUpdates(body []byte) bool {
+	return gjson.GetBytes(body, "thinking.display").String() == "updates"
+}
+
 // FilterThinkingBlocks removes thinking blocks from request body
 // Returns filtered body or original body if filtering fails (fail-safe)
 // This prevents 400 errors from invalid thinking block signatures.
@@ -787,7 +793,9 @@ func validateClaude55Request(body []byte, model string) error {
 //   - 当 thinking.type 是 "enabled"/"adaptive"：移除缺失/无效 signature 的 thinking 块（避免 400）
 //   - 对要求签名历史完整的 5.5 模型，一旦有无效块，移除历史中的全部 thinking 块
 func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
-	if !ShouldPreFilterThinkingBlocks(mappedModel) {
+	// Progress-update thinking carries signed state. Preserve the caller's
+	// history and let an unsupported/invalid upstream request fail explicitly.
+	if requestsThinkingDisplayUpdates(body) || !ShouldPreFilterThinkingBlocks(mappedModel) {
 		return body
 	}
 	return filterThinkingBlocksInternal(body, isClaude55SignedThinkingModel(mappedModel))
@@ -813,6 +821,9 @@ func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 // 因为这类上游的契约就是「thinking block 原样回传」（或我们不了解），
 // retry 任何变形都不会修好 400，反而破坏契约。详见 thinking_protocol.go。
 func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
+	if requestsThinkingDisplayUpdates(body) {
+		return body
+	}
 	// 仅 anthropic-strict 走整流；passback-required 与 unknown 都返回原 body。
 	if !ShouldApplyRetryFilters(mappedModel) {
 		return body
@@ -1157,6 +1168,12 @@ const anthropicBetaContextManagementToken = "context-management-2025-06-27"
 // 是否重用原 body 引用。
 func sanitizeAnthropicBodyForBetaTokens(body []byte, anthropicBetaHeader string) ([]byte, bool) {
 	if len(body) == 0 {
+		return body, false
+	}
+	// Explicit updates mode is a preservation contract, not an invitation to
+	// remove context/binding controls when a beta is missing or filtered. Keep
+	// the payload; the upstream must return its capability/validation error.
+	if requestsThinkingDisplayUpdates(body) {
 		return body, false
 	}
 

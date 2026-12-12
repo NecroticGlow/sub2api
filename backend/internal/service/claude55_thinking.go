@@ -38,6 +38,7 @@ func prepareClaudeMessagesRequest(account *Account, parsed *ParsedRequest, model
 	}
 	body := parsed.Body.Bytes()
 	if account.Type == AccountTypeAPIKey && (claude.IsOpus55(model) || claude.IsFable52(model)) &&
+		!requestsThinkingDisplayUpdates(body) &&
 		gjson.GetBytes(body, "thinking.type").String() == "enabled" {
 		base, err := url.Parse(getAnthropicGatewayBaseURL(account))
 		if err == nil && base.Hostname() != "" && !strings.EqualFold(strings.TrimSuffix(base.Hostname(), "."), "api.anthropic.com") {

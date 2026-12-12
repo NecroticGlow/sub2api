@@ -10,6 +10,14 @@
 
 ## 当前保留的定制
 
+- Claude `thinking.display=updates` 使用保留语义：不预先剥离 thinking 历史，
+  不因签名或 budget 错误静默降级后重试；messages/count_tokens 均遵守。
+  显式上下文/binding 控制不会因缺 beta 被静默删除，应由上游明确返回能力错误。
+  OAuth mimic 仅在客户端显式请求时保留 `thinking-display-updates-2026-08-18`，
+  不自动开启该 beta，管理员头部策略仍有效。回归：`gateway_thinking_updates_test.go`。
+  合成 50KB 文档的 10 次构建只验证线上字节内容契约，不等同真实模型 10/10 验收；
+  第三方上游是否真正支持、是否独享及 SLA 不能从分组名称或响应模型名推断。
+
 - 2026-11-29：反重力新增独立 HTTP/SSE 入口 `/agy/`，通过回环代理过滤完整
   ping/heartbeat/keepalive 心跳帧；正文、工具、用量、错误和结束事件保留。
   不改原入口、账号、计费或全局心跳，不自动重放请求。实现、合成回归及
