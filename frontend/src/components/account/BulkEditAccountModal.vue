@@ -375,6 +375,63 @@
         </p>
       </div>
 
+      <!-- OpenAI API Key ignore default service_tier downgrade -->
+      <div
+        v-if="allOpenAIAPIKey"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div class="flex-1">
+            <label
+              id="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+              class="input-label mb-0"
+              for="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            >
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade') }}
+            </label>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.openaiRelayIgnoreDefaultTier" :user-id="authStore.user?.id" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc') }}
+            </p>
+          </div>
+          <input
+            v-model="enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            id="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div
+          id="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+          :class="!enableOpenAIIgnoreDefaultServiceTierDowngrade && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+        >
+          <button
+            type="button"
+            data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-toggle"
+            role="switch"
+            aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+            :disabled="!enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            :aria-checked="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              openAIIgnoreDefaultServiceTierDowngradeEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="openAIIgnoreDefaultServiceTierDowngradeEnabled = !openAIIgnoreDefaultServiceTierDowngradeEnabled"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                openAIIgnoreDefaultServiceTierDowngradeEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
       <!-- Base URL (API Key only) -->
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -419,6 +476,14 @@
         <p class="input-hint">{{ t('priorityScheduling.bulkModelAliasesHint') }}</p>
       </div>
 
+      <BatchUpstreamWhitelist
+        v-if="syncDialogOpen && syncAdminId != null"
+        v-show="syncBusy || syncRows.length > 0 || !isOpenAIModelRestrictionDisabled"
+        :rows="syncRows" :busy="syncBusy" :can-start="syncCanStart" :user-id="syncAdminId"
+        :disabled="submitting || checkingSubmit || showMixedChannelWarning || showModelClearConfirm"
+        @run="startWhitelistSync" @stop="stopSync"
+      />
+
       <!-- Model restriction -->
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -439,13 +504,6 @@
           />
         </div>
 
-        <BatchUpstreamWhitelist
-          v-if="syncAdminId != null"
-          v-show="syncBusy || syncRows.length > 0 || (modelRestrictionMode === 'whitelist' && !isOpenAIModelRestrictionDisabled)"
-          :rows="syncRows" :busy="syncBusy" :valid="syncValid" :user-id="syncAdminId"
-          :disabled="submitting || checkingSubmit || showMixedChannelWarning"
-          @run="startWhitelistSync" @stop="stopSync"
-        />
         <div
           id="bulk-edit-model-restriction-body"
           :class="!enableModelRestriction && 'pointer-events-none opacity-50'"
@@ -462,6 +520,9 @@
           </div>
 
           <template v-else>
+            <p class="mb-3 text-xs text-gray-600 dark:text-gray-400" data-testid="bulk-model-shared-draft-hint">
+              {{ t('admin.accounts.batchUpstream.sharedDraftHint') }}
+            </p>
             <!-- Mode Toggle -->
             <div class="mb-4 flex gap-2">
               <button
@@ -1686,6 +1747,12 @@
     </template>
   </BaseDialog>
 
+  <Teleport :to="batchStatusTarget || 'body'" :disabled="!batchStatusTarget">
+    <BatchUpstreamWhitelistStatus v-if="!show && syncAdminId != null && syncBatchRows.length"
+      :rows="syncBatchRows" :busy="syncBusy" :disabled="submitting || checkingSubmit"
+      @stop="stopSync" @retry="retryWhitelistBatch" />
+  </Teleport>
+
   <ConfirmDialog
     :show="showMixedChannelWarning"
     :title="t('admin.accounts.mixedChannelWarningTitle')"
@@ -1696,11 +1763,21 @@
     @confirm="handleMixedChannelConfirm"
     @cancel="handleMixedChannelCancel"
   />
+  <ConfirmDialog
+    :show="showModelClearConfirm"
+    :title="t('admin.accounts.batchUpstream.clearTitle', { count: modelClearTargetCount })"
+    :message="t('admin.accounts.batchUpstream.clearMessage', { count: modelClearTargetCount })"
+    :confirm-text="t('admin.accounts.batchUpstream.clearConfirm')"
+    :danger="true"
+    @confirm="handleModelClearConfirm"
+    @cancel="cancelModelClear"
+  />
 </template>
 
 <script setup lang="ts">
 import { useBatchUpstreamWhitelist } from '@/composables/useBatchUpstreamWhitelist'
 import BatchUpstreamWhitelist from './BatchUpstreamWhitelist.vue'
+import BatchUpstreamWhitelistStatus from './BatchUpstreamWhitelistStatus.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@/utils/accountCost'
@@ -1749,6 +1826,7 @@ import {
   type HeaderOverrideRow
 } from '@/components/account/credentialsBuilder'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import { OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from '@/components/account/openaiServiceTierBilling'
 import {
   OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
@@ -1760,6 +1838,7 @@ import {
 import type { OpenAIWSMode } from '@/utils/openaiWsMode'
 interface Props {
   show: boolean
+  batchStatusTarget?: HTMLElement | null
   accountIds: number[]
   filteredPreview?: boolean
   selectedPlatforms: AccountPlatform[]
@@ -1803,18 +1882,28 @@ const targetMode = computed(() => props.target?.mode ?? 'selected')
 const targetAccountIds = computed(() => props.target?.mode === 'selected'
   ? props.target.accountIds ?? props.accountIds
   : props.accountIds)
-const syncAdminId = computed(() => props.show && authStore.isAdmin && targetMode.value === 'selected' && !props.filteredPreview
-  ? authStore.user?.id ?? null : null)
-const { rows: syncRows, busy: syncBusy, valid: syncValid, run: runSync, stop: stopSync, leave: leaveSync } = useBatchUpstreamWhitelist(
+const syncAdminId = computed(() => authStore.isAdmin ? authStore.user?.id ?? null : null)
+const syncDialogOpen = computed(() => props.show && targetMode.value === 'selected' && !props.filteredPreview)
+const { rows: syncRows, batchRows: syncBatchRows, busy: syncBusy, canStart: syncCanStart, run: runSync, stop: stopSync, retryBatch } = useBatchUpstreamWhitelist(
   () => syncAdminId.value,
+  () => syncDialogOpen.value,
   () => props.target ? props.target.accountIds ?? [] : props.accountIds,
-  () => emit('whitelistsSaved')
+  (result, changed) => {
+    const message = t('admin.accounts.batchUpstream.summary', result)
+    if (result.failed || result.stopped) appStore.showWarning(message)
+    else appStore.showSuccess(message)
+    if (changed) emit('whitelistsSaved')
+  }
 )
 function startWhitelistSync(retry: boolean) {
-  if (submitting.value || checkingSubmit.value || showMixedChannelWarning.value || syncBusy.value || !syncValid.value || syncAdminId.value == null) return
+  if (submitting.value || checkingSubmit.value || showMixedChannelWarning.value || showModelClearConfirm.value || syncBusy.value || !syncDialogOpen.value || syncAdminId.value == null) return
   // A subsequent form submit must not overwrite individual results with the shared draft.
   enableModelRestriction.value = false
   void runSync(retry)
+}
+function retryWhitelistBatch() {
+  if (submitting.value || checkingSubmit.value || props.show || syncAdminId.value == null) return
+  void retryBatch()
 }
 const targetPreviewCount = computed(() => props.target?.previewCount ?? props.accountIds.length)
 const targetSelectedPlatforms = computed(() => props.target?.selectedPlatforms ?? props.selectedPlatforms)
@@ -1948,6 +2037,7 @@ const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
 const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
@@ -2029,6 +2119,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
   'chat_completions',
   'embeddings'
@@ -2266,6 +2357,8 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   let credentialsChanged = false
   const applyOpenAILongContextBilling =
     enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value
+  const applyOpenAIIgnoreDefaultServiceTierDowngrade =
+    enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value
   const applyOpenAIEndpointCapabilities =
     enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value
   const applyOpenAIResponsesMode = enableOpenAIResponsesMode.value && allOpenAIAPIKey.value
@@ -2385,6 +2478,12 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (applyOpenAILongContextBilling) {
     const extra = ensureExtra()
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+  }
+
+  if (applyOpenAIIgnoreDefaultServiceTierDowngrade) {
+    const extra = ensureExtra()
+    extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] =
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value
   }
 
   if (applyOpenAIEndpointCapabilities) {
@@ -2538,6 +2637,39 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
 }
 
 const mixedChannelConfirmed = ref(false)
+const showModelClearConfirm = ref(false)
+const pendingModelClearContext = ref<string | null>(null)
+const modelClearTargetCount = ref(0)
+let confirmedModelClearContext: string | null = null
+const modelClearContext = (built: Record<string, unknown>) => JSON.stringify({
+  generation: dialogGeneration,
+  admin: syncAdminId.value,
+  target: targetMode.value === 'filtered' ? props.target : [...targetAccountIds.value],
+  built
+})
+const clearsModelMapping = (built: Record<string, unknown>) => {
+  const credentials = built.credentials as Record<string, unknown> | undefined
+  const mapping = credentials?.model_mapping
+  return mapping != null && typeof mapping === 'object' && Object.keys(mapping).length === 0
+}
+const cancelModelClear = () => {
+  showModelClearConfirm.value = false
+  pendingModelClearContext.value = null
+  confirmedModelClearContext = null
+}
+const handleModelClearConfirm = () => {
+  const context = pendingModelClearContext.value
+  cancelModelClear()
+  if (context && props.show) void handleSubmit(context)
+}
+
+watch(syncAdminId, () => {
+  dialogGeneration++
+  cancelModelClear()
+  showMixedChannelWarning.value = false
+  pendingUpdatesForConfirm.value = null
+  mixedChannelConfirmed.value = false
+}, { flush: 'sync' })
 
 // 是否需要预检查：改了分组 + 全是单一的 antigravity 或 anthropic 平台
 // 多平台混合的情况由 submitBulkUpdate 的 409 catch 兜底
@@ -2549,7 +2681,7 @@ const canPreCheck = () =>
 
 const handleClose = () => {
   dialogGeneration++
-  leaveSync()
+  cancelModelClear()
   showMixedChannelWarning.value = false
   mixedChannelWarningMessage.value = ''
   pendingUpdatesForConfirm.value = null
@@ -2582,8 +2714,8 @@ const preCheckMixedChannelRisk = async (built: Record<string, unknown>): Promise
   }
 }
 
-const handleSubmit = async () => {
-  if (bpsDefaults.loading.value || syncBusy.value || submitting.value || checkingSubmit.value) return
+const handleSubmit = async (approvedClearContext?: string) => {
+  if (!props.show || bpsDefaults.loading.value || syncBusy.value || submitting.value || checkingSubmit.value || showModelClearConfirm.value || showMixedChannelWarning.value) return
   if (targetMode.value === 'selected' && targetAccountIds.value.length === 0) {
     appStore.showError(t('admin.accounts.bulkEdit.noSelection'))
     return
@@ -2596,6 +2728,7 @@ const handleSubmit = async () => {
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
     enableModelRestriction.value ||
@@ -2680,6 +2813,19 @@ const handleSubmit = async () => {
     return
   }
 
+  if (clearsModelMapping(built)) {
+    const context = modelClearContext(built)
+    if (approvedClearContext !== context) {
+      pendingModelClearContext.value = context
+      modelClearTargetCount.value = targetMode.value === 'filtered' ? targetPreviewCount.value : targetAccountIds.value.length
+      showModelClearConfirm.value = true
+      return
+    }
+    confirmedModelClearContext = context
+  } else {
+    confirmedModelClearContext = null
+  }
+
   checkingSubmit.value = true
   const generation = dialogGeneration
   try {
@@ -2692,6 +2838,8 @@ const handleSubmit = async () => {
 }
 
 const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
+  // A confirmation cannot authorize a different target, administrator or reopened dialog.
+  if (clearsModelMapping(baseUpdates) && confirmedModelClearContext !== modelClearContext(baseUpdates)) return
   // 无论是预检查确认还是 409 兜底确认，只要 mixedChannelConfirmed 为 true 就带上 flag
   const updates = mixedChannelConfirmed.value
     ? { ...baseUpdates, confirm_mixed_channel_risk: true }
@@ -2772,6 +2920,7 @@ watch(
   () => props.show,
   (newShow) => {
     dialogGeneration++
+    cancelModelClear()
     if (!newShow) {
       // Reset all enable flags
       enableBaseUrl.value = false
@@ -2796,6 +2945,7 @@ watch(
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false
       enableOpenAIWSMode.value = false
@@ -2832,6 +2982,7 @@ watch(
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIResponsesMode.value = 'auto'
       modelRestrictionMode.value = 'whitelist'

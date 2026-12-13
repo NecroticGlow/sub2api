@@ -45,6 +45,9 @@ type APIKey struct {
 	IPBlacklist     []string
 	FallbackGroupID *int64
 
+	// Administrator-only routing constraint. Empty preserves normal scheduling.
+	AllowedAccountIDs []int64 `json:"-"`
+
 	// Model, reasoning effort and long context policies are managed only by administrators.
 	// Mapping is an exact, single-step rewrite; empty policy preserves the request.
 	ModelMapping      map[string]string

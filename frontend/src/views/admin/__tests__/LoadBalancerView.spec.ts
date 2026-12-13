@@ -20,6 +20,7 @@ async function render(pinia = createPinia()) {
       plugins: [pinia],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
+        SmartOpsNav: true,
         BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
       },
     },
@@ -45,6 +46,47 @@ describe('site load balancer', () => {
     expect(page.get('[role="alert"]').text()).toContain('loadBalancer.loadFailed')
     expect(button(page, 'loadBalancer.resume').attributes('disabled')).toBeDefined()
   })
+  it('defaults to the newest stable release and preselects eligible nodes', async () => {
+    const page = await render(); await button(page, 'loadBalancer.tabs.upgrades').trigger('click')
+    expect((page.get('select').element as HTMLSelectElement).value).toBe('2.1.0')
+    expect(page.findAll('input[type="checkbox"]:checked')).toHaveLength(2)
+    await button(page, 'loadBalancer.selectEligibleNodes').trigger('click')
+    expect(page.findAll('input[type="checkbox"]:checked')).toHaveLength(2)
+    expect(button(page, 'loadBalancer.startUpgrade').attributes('disabled')).toBeUndefined()
+  })
+  it('keeps normal upgrades gated but allows an explicit force task without readiness', async () => {
+    const state = data(); state.routing_enabled = false
+    vi.mocked(getClusterState).mockResolvedValue(state)
+    const page = await render(); await button(page, 'loadBalancer.tabs.upgrades').trigger('click')
+    expect(page.get('[data-testid="maintenance-setup"]').text()).toContain('loadBalancer.legacyRouting')
+    expect(button(page, 'loadBalancer.startUpgrade').attributes('disabled')).toBeDefined()
+    expect(button(page, 'loadBalancer.forceUpgrade').attributes('disabled')).toBeUndefined()
+    await button(page, 'loadBalancer.forceUpgrade').trigger('click')
+    expect(page.text()).toContain('loadBalancer.forceUpgradeWarning')
+    await button(page, 'loadBalancer.confirm').trigger('click'); await flushPromises()
+    expect(createClusterTask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'force_upgrade', version: '2.1.0', node_ids: ['a', 'b'] }))
+  })
+  it('checks all enrolled entries and syncs the worker release without changing the app selection', async () => {
+    const state = data(); state.worker_management = true; state.routing_enabled = false
+    vi.mocked(getClusterState).mockResolvedValue(state)
+    const page = await render(); await button(page, 'loadBalancer.tabs.upgrades').trigger('click')
+    expect(page.text()).toContain('loadBalancer.checkRoutingFirst')
+    await button(page, 'loadBalancer.clearSelection').trigger('click')
+    await button(page, 'loadBalancer.checkIngress').trigger('click')
+    await button(page, 'loadBalancer.confirm').trigger('click'); await flushPromises()
+    expect(createClusterTask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'check_ingress', node_ids: ['a','b'] }))
+    await button(page, 'loadBalancer.tabs.upgrades').trigger('click')
+    await button(page, 'loadBalancer.syncWorkers').trigger('click')
+    await button(page, 'loadBalancer.confirm').trigger('click'); await flushPromises()
+    expect(createClusterTask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'sync_workers', version: '2.1.0', node_ids: ['a','b'] }))
+  })
+  it('distinguishes a failed health probe from an unsupported application', async () => {
+    const state = data(); state.nodes[1].telemetry.health = false; state.nodes[1].telemetry.traffic_control = false
+    vi.mocked(getClusterState).mockResolvedValue(state)
+    const page = await render(); await button(page, 'loadBalancer.tabs.upgrades').trigger('click')
+    expect(page.text()).toContain('loadBalancer.nodeOffline')
+    expect(page.text()).not.toContain('loadBalancer.unsupportedDrain')
+  })
   it('reuses the operation ID after an uncertain submission', async () => {
     vi.mocked(createClusterTask).mockRejectedValue(new Error('timeout'))
     const page = await render(); await button(page, 'loadBalancer.tabs.routing').trigger('click')
@@ -56,10 +98,16 @@ describe('site load balancer', () => {
   it('registers an independent notice with shared dismissal and persistence', async () => {
     localStorage.setItem('sub2api:new-feature-notices:v1:41', JSON.stringify([NEW_FEATURE_NOTICES.serverlessIPRouting]))
     const pinia=createPinia(); const a=await render(pinia); const b=await render(pinia)
-    expect(a.findComponent(NewFeatureBadge).props('noticeId')).toBe(NEW_FEATURE_NOTICES.loadBalancer)
-    await a.get('[data-testid="new-feature-badge"]').trigger('click')
-    expect(b.find('[data-testid="new-feature-badge"]').exists()).toBe(false)
-    const reloaded=await render(createPinia()); expect(reloaded.find('[data-testid="new-feature-badge"]').exists()).toBe(false)
+    await button(a, 'loadBalancer.tabs.upgrades').trigger('click')
+    await button(b, 'loadBalancer.tabs.upgrades').trigger('click')
+    const badges = a.findAllComponents(NewFeatureBadge)
+    expect(badges.map(badge => badge.props('noticeId'))).toContain(NEW_FEATURE_NOTICES.loadBalancer)
+    expect(badges.map(badge => badge.props('noticeId'))).toContain(NEW_FEATURE_NOTICES.loadBalancerForceUpgrade)
+    await badges.find(badge => badge.props('noticeId') === NEW_FEATURE_NOTICES.loadBalancer)!.get('[data-testid="new-feature-badge"]').trigger('click')
+    expect(b.findAll('[data-testid="new-feature-badge"]')).toHaveLength(1)
+    await badges.find(badge => badge.props('noticeId') === NEW_FEATURE_NOTICES.loadBalancerForceUpgrade)!.get('[data-testid="new-feature-badge"]').trigger('click')
+    expect(b.findAll('[data-testid="new-feature-badge"]')).toHaveLength(0)
+    const reloaded=await render(createPinia()); expect(reloaded.findAll('[data-testid="new-feature-badge"]')).toHaveLength(0)
     const next=mount(NewFeatureBadge,{props:{noticeId:'next-independent-fixture',userId:41},global:{plugins:[createPinia()]}});mounted.push(next)
     expect(next.find('[data-testid="new-feature-badge"]').exists()).toBe(true)
   })

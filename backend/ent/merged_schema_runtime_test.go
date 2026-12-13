@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/ent/account"
+	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/ent/schema"
@@ -30,4 +31,23 @@ func TestMergedGroupDefaultsMatchSchema(t *testing.T) {
 	}
 	require.Empty(t, defaults)
 	require.Equal(t, 5, account.DefaultRateLimit429RetryCount)
+}
+
+func TestMergedAPIKeyDefaultsMatchSchema(t *testing.T) {
+	defaults := map[string]any{
+		"concurrency_limit":   apikey.DefaultConcurrencyLimit,
+		"model_mapping":       apikey.DefaultModelMapping,
+		"reasoning_effort":    apikey.DefaultReasoningEffort,
+		"allow_long_context":  apikey.DefaultAllowLongContext,
+		"context_token_limit": apikey.DefaultContextTokenLimit,
+		"allowed_account_ids": apikey.DefaultAllowedAccountIds,
+	}
+	for _, field := range (schema.APIKey{}).Fields() {
+		desc := field.Descriptor()
+		if actual, ok := defaults[desc.Name]; ok {
+			require.Equal(t, desc.Default, actual, desc.Name)
+			delete(defaults, desc.Name)
+		}
+	}
+	require.Empty(t, defaults)
 }
