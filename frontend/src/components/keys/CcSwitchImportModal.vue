@@ -166,7 +166,6 @@ const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
     { value: 'zcode', label: 'ZCode' }
   ]
   if (platform.value === 'grok') options.push({ value: 'grokbuild', label: t('keys.ccsImport.grokBuild') })
-  options.push({ value: 'gemini', label: 'Gemini' })
   return options
 })
 

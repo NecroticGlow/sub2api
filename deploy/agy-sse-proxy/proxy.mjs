@@ -106,7 +106,8 @@ function errorResponse(res, status, code) {
 
 function gatewayPath(path) {
   return /^\/(?:v1\/(?:messages(?:\/count_tokens)?|chat\/completions|responses(?:\/compact)?|models(?:\/[^/?]+)?)|responses(?:\/compact)?|models(?:\/[^/?]+)?)(?:\?|$)/.test(path)
-    || /^\/v1beta(?:1)?\/models(?:\/[^/?]+)?(?:\?|$)/.test(path);
+    || /^\/v1beta(?:1)?\/models(?:\/[^/?]+)?(?:\?|$)/.test(path)
+    || /^\/antigravity\/(?:v1\/(?:messages(?:\/count_tokens)?|models)|models|v1beta\/models(?:\/[^/?]+)?)(?:\?|$)/.test(path);
 }
 
 export function createProxy({ upstream = 'http://127.0.0.1:8080' } = {}) {

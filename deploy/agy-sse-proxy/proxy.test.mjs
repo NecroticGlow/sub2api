@@ -82,6 +82,37 @@ test('HTTP forwards auth/path/query/body and preserves JSON errors; only SSE cha
   } finally { await close(proxy); await close(upstream); }
 });
 
+test('Gemini and Antigravity native routes retain the model, action, query and body', async () => {
+  const seen = [];
+  const upstream = http.createServer(async (req, res) => {
+    const body = [];
+    for await (const chunk of req) body.push(chunk);
+    seen.push({ path: req.url, body: Buffer.concat(body).toString() });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(': ping\n\ndata: {"candidates":[{"text":"unchanged"}]}\n\n');
+  });
+  const proxy = createProxy({ upstream: await listen(upstream) });
+  const base = await listen(proxy);
+  try {
+    for (const path of [
+      '/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
+      '/antigravity/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
+      '/antigravity/v1/messages', '/antigravity/v1/models', '/antigravity/models'
+    ]) {
+      const body = '{"contents":[{"parts":[{"text":"synthetic only"}]}]}';
+      const response = await fetch(base + path, { method: 'POST', body });
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), 'data: {"candidates":[{"text":"unchanged"}]}\n\n');
+      assert.deepEqual(seen.at(-1), { path, body });
+    }
+    for (const path of ['/antigravity/api/v1/admin/accounts', '/antigravity/v1beta/models/x/admin']) {
+      const response = await fetch(base + path);
+      assert.equal(response.status, 404);
+    }
+    assert.equal(seen.length, 5);
+  } finally { await close(proxy); await close(upstream); }
+});
+
 test('stream emits real data before upstream ends, and cancellation reaches upstream', async () => {
   let cancelled;
   const cancellation = new Promise(resolve => { cancelled = resolve; });

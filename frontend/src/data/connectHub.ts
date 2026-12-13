@@ -4,7 +4,7 @@ import type { ApiKey } from '@/types'
 // choose a client, then a user's Key, then configure it. Protocol support stays
 // with this fork's UseKeyModal and CC Switch adapter; no imported model catalog.
 export type ConnectClient = 'claude' | 'claude-desktop' | 'codex' | 'gemini' | 'ccswitch' | 'dsh' | 'agy' | 'workbuddy' | 'codebuddy' | 'zcode'
-export const CONNECT_CLIENTS: ConnectClient[] = ['claude', 'claude-desktop', 'codex', 'dsh', 'agy', 'workbuddy', 'codebuddy', 'zcode', 'ccswitch', 'gemini']
+export const CONNECT_CLIENTS: ConnectClient[] = ['claude', 'claude-desktop', 'codex', 'dsh', 'agy', 'workbuddy', 'codebuddy', 'zcode', 'ccswitch']
 
 export function isCcSwitchConnectClient(client: ConnectClient): boolean {
   return ['ccswitch', 'claude-desktop', 'dsh', 'agy', 'workbuddy', 'codebuddy', 'zcode'].includes(client)

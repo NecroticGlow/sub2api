@@ -4,6 +4,13 @@ API base: `https://wanwuplus.com/agy` (or `/agy/v1` when the client expects a v1
 Existing keys and billing continue through the same Sub2API instance. The original
 root entry is unchanged. This is an HTTP/SSE adapter, not a WebSocket adapter.
 
+Antigravity client CC Switch imports use this public entry for every model.
+Routing depends on the selected client, not on Gemini model names. Antigravity groups
+keep their platform prefix (`/agy/antigravity`); the proxy forwards its native
+`/antigravity/v1beta/models/...` and Messages routes without stripping that prefix.
+Deploy the matching proxy code along with the import change; older proxy versions
+reject those prefixed routes. Admin and application API routes remain blocked.
+
 The dependency-free Node 24 proxy listens only on `127.0.0.1:18089`, forwarding
 gateway routes to `127.0.0.1:8080`. It removes complete ping/heartbeat/keepalive SSE
 events and heartbeat comments. Other frames retain their original bytes, including

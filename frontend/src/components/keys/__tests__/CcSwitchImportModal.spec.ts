@@ -50,6 +50,22 @@ afterEach(() => {
 })
 
 describe('CC Switch import model discovery', () => {
+  it.each(['gemini', 'antigravity'] as const)('defaults %s groups to the Antigravity client and its AGY entry', async platform => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'gemini-4-neon' }] }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = createWrapper(true, key(1, platform))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe(1)
+    expect(open).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.open')!.trigger('click')
+    const params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe('agy')
+    expect(params.get('endpoint')).toBe('https://wanwuplus.com/agy' + (platform === 'antigravity' ? '/antigravity' : ''))
+    expect(params.get('model')).toBe('gemini-4-neon')
+    expect(params.get('apiKey')).toBe('synthetic-key-1')
+  })
+
   it('exports the Desktop app, chosen protocol and role mappings from its own hub entry', async () => {
     fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
@@ -121,13 +137,13 @@ describe('CC Switch import model discovery', () => {
     expect(hint().text()).toContain('4.0.49')
   })
 
-  it.each(['deepseek', 'grok'])('offers both new clients and keeps Gemini last for %s', async platform => {
+  it.each(['deepseek', 'grok'])('offers Antigravity without a separate Gemini import option for %s', async platform => {
     fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
     const wrapper = createWrapper(true, key(1, platform))
     await flushPromises()
     const labels = wrapper.findAll('button').map(button => button.text())
     expect(labels.slice(0, 9)).toEqual(['Claude Code', 'Claude Desktop', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity', 'WorkBuddy', 'CodeBuddy', 'ZCode'])
-    expect(labels.indexOf('Gemini')).toBe(platform === 'grok' ? 10 : 9)
+    expect(labels).not.toContain('Gemini')
   })
 
   it('exports the chosen model for each new client and prevents incomplete Antigravity imports', async () => {
@@ -153,7 +169,7 @@ describe('CC Switch import model discovery', () => {
     expect(params.get('app')).toBe('agy')
     expect(params.get('apiFormat')).toBe('openai_chat')
     expect(params.get('model')).toBe('deepseek-chat')
-    expect(params.get('endpoint')).toBe('https://wanwuplus.com')
+    expect(params.get('endpoint')).toBe('https://wanwuplus.com/agy')
     expect(JSON.parse(atob(params.get('config')!)).gateway.modelOptions['deepseek-chat'].maxTokens).toBe(131072)
     mainSelect(wrapper).vm.$emit('update:modelValue', 'gpt-6-astra')
     await flushPromises()

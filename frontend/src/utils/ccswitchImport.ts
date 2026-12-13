@@ -58,7 +58,8 @@ function withV1Endpoint(baseUrl: string): string {
 export function defaultCcSwitchAppForPlatform(platform: GroupPlatform | undefined | null): CcSwitchApp {
   switch (platform || 'anthropic') {
     case 'openai': return 'codex'
-    case 'gemini': return 'gemini'
+    case 'gemini':
+    case 'antigravity': return 'agy'
     case 'grok': return 'grokbuild'
     default: return 'claude'
   }
@@ -81,6 +82,12 @@ export function resolveCcSwitchEndpoint(platform: GroupPlatform | undefined | nu
     case 'grok': return withV1Endpoint(baseUrl)
     default: return baseUrl
   }
+}
+
+function ccSwitchImportApiBase(app: CcSwitchApp): string {
+  // The AGY listener is loopback-only. Its public /agy entry removes SSE
+  // heartbeats while preserving the platform route and client protocol suffix.
+  return CC_SWITCH_PROVIDER_API_BASE_URL + (app === 'agy' ? '/agy' : '')
 }
 
 // Antigravity only infers limits for these model families. Other models need
@@ -115,8 +122,9 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     : input.app === 'agy'
       ? input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native' : 'openai_chat'
       : input.app === 'workbuddy' ? 'openai_chat' : undefined
-  let endpoint = resolveCcSwitchEndpoint(input.platform, CC_SWITCH_PROVIDER_API_BASE_URL)
-  if (input.app === 'opencode') endpoint = withV1Endpoint(CC_SWITCH_PROVIDER_API_BASE_URL)
+  const apiBase = ccSwitchImportApiBase(input.app)
+  let endpoint = resolveCcSwitchEndpoint(input.platform, apiBase)
+  if (input.app === 'opencode') endpoint = withV1Endpoint(apiBase)
   else if (input.app === 'workbuddy') endpoint = `${withV1Endpoint(endpoint)}/chat/completions`
   else if ((input.app === 'dsh' || input.app === 'zcode') && apiFormat !== 'anthropic') endpoint = withV1Endpoint(endpoint)
   const homepage = input.homepage.trim().replace(/\/+$/, '')

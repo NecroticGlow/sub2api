@@ -196,7 +196,7 @@ describe('ccswitchImport utils', () => {
     }))
     expect(params.get('app')).toBe('agy')
     expect(params.get('apiFormat')).toBe('openai_chat')
-    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL)
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + '/agy')
     expect(params.get('homepage')).toBe(baseInput.homepage)
     expect(JSON.parse(atob(params.get('config')!))).toEqual({ gateway: {
       models: ['deepseek-chat'], defaultModel: 'deepseek-chat',
@@ -209,8 +209,36 @@ describe('ccswitchImport utils', () => {
       ...baseInput, platform, app: 'agy', model: 'gemini-4-neon'
     }))
     expect(params.get('apiFormat')).toBe('gemini_native')
-    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + (platform === 'antigravity' ? '/antigravity' : ''))
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + '/agy' + (platform === 'antigravity' ? '/antigravity' : ''))
     expect(params.has('config')).toBe(false)
+  })
+
+  it.each([
+    ['agy', 'openai', 'gpt-6-astra', '/agy'],
+    ['agy', 'antigravity', 'claude-opus-4-8', '/agy/antigravity'],
+    ['agy', 'antigravity', 'gemini-4-neon', '/agy/antigravity'],
+    ['claude-desktop', 'gemini', 'models/gemini-4-neon', ''],
+    ['codex', 'openai', 'google/gemini-4-neon', ''],
+    ['opencode', 'openai', 'Gemini-4-neon', '/v1'],
+    ['workbuddy', 'openai', 'gemini-4-neon', '/v1/chat/completions'],
+    ['zcode', 'openai', 'gemini-4-neon', '/v1'],
+    ['dsh', 'deepseek', 'gemini-4-neon', '/v1'],
+    ['claude', 'antigravity', 'claude-opus-4-8', '/antigravity'],
+    ['opencode', 'openai', 'not-gemini-4-neon', '/v1']
+  ] as const)('routes %s / %s / %s through the correct public entry', (app, platform, model, suffix) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({ ...baseInput, app, platform, model }))
+    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + suffix)
+    expect(params.get('homepage')).toBe(baseInput.homepage)
+    expect(params.get('apiKey')).toBe(baseInput.apiKey)
+    if (app === 'codex') {
+      const embedded = JSON.parse(atob(params.get('config')!))
+      expect(embedded.config).toContain(`base_url = "${CC_SWITCH_PROVIDER_API_BASE_URL + suffix}"`)
+    }
+  })
+
+  it('does not redirect CodeBuddy merely because its model is Gemini', () => {
+    const config = JSON.parse(buildCodeBuddyConfig({ ...baseInput, platform: 'openai', model: 'gemini-4-neon' }))
+    expect(config.models[0].url).toBe('https://wanwuplus.com/v1/chat/completions')
   })
 
   it.each(['dsh', 'agy', 'workbuddy', 'zcode'] as const)('rejects an incomplete %s import instead of using a different model', app => {

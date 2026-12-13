@@ -1,6 +1,6 @@
 # 自定义功能清单与升级保护
 
-最后核对：2026-12-12。当前源码上游基线：`ranxi2001/sub2api` 正式 tag `v2.28.7`
+最后核对：2026-12-13。当前源码上游基线：`ranxi2001/sub2api` 正式 tag `v2.28.7`
 （`3d79330e71f2c060163894facc153e4631c9a0cd`）。源码基线不代表已部署版本。
 维护仓库：`NecroticGlow/sub2api`，发布分支：`main`。
 
@@ -22,6 +22,10 @@
   ping/heartbeat/keepalive 心跳帧；正文、工具、用量、错误和结束事件保留。
   不改原入口、账号、计费或全局心跳，不自动重放请求。实现、合成回归及
   Nginx 配置位于 `deploy/agy-sse-proxy/`。部署与真实客户端验收分别报告。
+  2026-12-13：CCS 的反重力（`app=agy`）客户端导入统一使用 `/agy`，与模型名
+  和分组平台无关；其他客户端不因选择 Gemini 模型而分流。代理同时放行保留前缀的
+  `/antigravity/v1beta/models/...` 和 Messages 路由，仍阻止管理接口；上线需
+  同时更新代理源码，不能只发布前端，否则旧代理会拒绝 `/agy/antigravity`。
 
 | 功能 | 必须保留的行为 | 实现与回归入口 |
 | --- | --- | --- |
@@ -32,11 +36,11 @@
 | DeepSeek Clinepass 用量 | 仅匹配 DeepSeek API-key 账号、HTTPS `api.cline.bot` 主机；用 Bearer Key 查询 `/api/v1/users/me/plan/usage-limits`，显示 5h/周/月窗口，不把其他站点的 Key 发到 Cline。 | `backend/internal/service/clinepass_usage.go`、`clinepass_usage_test.go`、CN usage service |
 | Clinepass 账号开关 | `credentials.clinepass_usage_enabled` 可逐账号关闭；匹配账号未设置时保持自动查询兼容。新增账号也有创建/编辑入口。关闭后不能误查询 DeepSeek 官方余额接口。 | Create/Edit account modal、Clinepass usage tests |
 | Clinepass 非流式正文 | 成功的 `{success:true,data:{choices,...}}` 响应统一解包为标准 Chat Completions；普通 API、Responses/Messages 转换、账号测试及渠道监控均能读取正文；保留真实 usage、缓存、思考和工具字段，不把错误包装或思考内容当作答案。流式不改变。 | `pkg/apicompat/chatcompletions_envelope*.go`、`service/chatcompletions_envelope_test.go` |
-| CCS/CC Switch 导入 | 导入的 API 端点固定为 `https://wanwuplus.com`；官网地址跟随当前网站。支持 Claude/Codex/OpenCode 等现有导入配置，不把官网地址也写死。 | `frontend/src/utils/ccswitchImport.ts`、对应 utils tests |
-| CCS 新客户端（2026-12-12） | 新增 DeepSeek Harness（`dsh`）与 Antigravity（`agy`），Gemini 排最后。Key 页与连接中心复用同一个导入弹窗，连接中心支持 DeepSeek Key。协议按客户端及账号分组选择；Antigravity 的 DeepSeek 等非 Gemini/GPT/Claude 模型需填写真实上下文/输出限制，并以 `gateway.modelOptions` 导出（CC Switch ≥4.0.50），不猜测模型能力。客户端选择不改变账号渠道或模型目录权限，API 仍固定 wanwuplus.com，官网跟随当前站点。 | `ccswitchImport.ts`、`CcSwitchImportModal.vue`、`ConnectHubView.vue`、`connectHub.ts` 及对应 tests；协议依据 CC Switch 官方 `docs/user-manual/en/5-faq/5.3-deeplink.md` |
+| CCS/CC Switch 导入 | 导入的 API 主机固定为 `https://wanwuplus.com`；官网地址跟随当前网站。反重力（Antigravity，`app=agy`）客户端不论模型、分组都使用专用端口的公网入口 `/agy`；保留渠道 `/antigravity` 等协议路径，不把内网 18089 端口暴露给客户端。其他客户端和 CodeBuddy 手动配置不因 Gemini 模型名改变地址；同源模型发现与用量查询不改。Gemini/反重力分组默认选择反重力客户端，CCS 弹窗和接入中心不再展示单独的 Gemini 客户端选项。支持 Claude/Codex/OpenCode 等现有导入配置，不把官网地址也写死。 | `frontend/src/utils/ccswitchImport.ts`、对应 utils tests |
+| CCS 新客户端（2026-12-12） | 新增 DeepSeek Harness（`dsh`）与 Antigravity（`agy`）。Key 页与连接中心复用同一个导入弹窗，连接中心支持 DeepSeek Key。协议按客户端及账号分组选择；Antigravity 的 DeepSeek 等非 Gemini/GPT/Claude 模型需填写真实上下文/输出限制，并以 `gateway.modelOptions` 导出（CC Switch ≥4.0.50），不猜测模型能力。客户端选择不改变账号渠道或模型目录权限，API 仍固定 wanwuplus.com，官网跟随当前站点。 | `ccswitchImport.ts`、`CcSwitchImportModal.vue`、`ConnectHubView.vue`、`connectHub.ts` 及对应 tests；协议依据 CC Switch 官方 `docs/user-manual/en/5-faq/5.3-deeplink.md` |
 | CCS 模型加载 | 使用已登录的同源 `/api/v1/keys/:id/models` 接口，严格检查 Key 归属、当前分组及用户模型权限；只读元数据不占用生成并发，网关原有并发准入不变。不携带站点 Key 跨域请求 `/v1/models`，避免反代 302 丢认证头及 CORS 拦截。弹窗初始已打开也须加载，切 Key 取消旧请求；兼容 OpenAI/Codex 模型格式，保留手填、8 秒超时、错误提示与重试。导出的 API 地址仍固定为 wanwuplus.com，不改全局 CORS。 | `api_key_model_discovery.go`（service/handler）、user routes、`CcSwitchImportModal.vue`、对应 tests |
-| 接入中心新客户端与 CCS 版本提示 | 接入中心直接列出 DeepSeek Harness、Antigravity 卡片，打开共享导入弹窗时预选对应客户端，Gemini 排最后。两张卡片同样遵守隐藏 CCS 的设置，不冒充已有手动配置支持。DSH 深链接至少需要 CC Switch 4.0.26；AGY OpenAI Chat 深链接需要 4.0.49，显式模型限制需要 4.0.50，弹窗按实际功能显示版本与官方更新链接。浏览器不能自动读取本机 CCS 版本，不把旧客户端不支持伪装为链接生成成功即可使用。 | `connectHub.ts`、`ConnectHubView.vue`、`ccSwitchMinimumVersion`、`CcSwitchImportModal.vue` 及对应 tests；CC Switch 官方 v4.0.26 / v4.0.49 / v4.0.50 发布说明 |
-| WorkBuddy / CodeBuddy / ZCode（2026-12-12） | 接入中心与 CCS 弹窗均有三个入口，Gemini 仍排最后。按 CC Switch 正式 v4.0.52 协议：WorkBuddy 使用 `app=workbuddy` / Chat Completions 完整地址；ZCode 使用 `app=zcode`，按分组选择受支持格式。CodeBuddy 尚无供应商深链接，提供明确标识的原生 `models.json` 复制及手动合并说明，绝不生成 `app=codebuddy` 失败链接；保留模型 ID、固定 API 主机和 Key，仅明确点击才复制；不猜测上下文/图片能力，不覆盖已有模型/白名单。三个卡片遵守 CCS 隐藏设置。 | `ccswitchImport.ts`、`CcSwitchImportModal.vue`、`connectHub.ts`、`ConnectHubView.vue` 及对应 tests；CC Switch v4.0.52 的 `deeplink/provider.rs` / `codebuddy_config.rs`、CodeBuddy 官方 CLI models 文档 |
+| 接入中心新客户端与 CCS 版本提示 | 接入中心直接列出 DeepSeek Harness、Antigravity 卡片，打开共享导入弹窗时预选对应客户端。两张卡片同样遵守隐藏 CCS 的设置，不冒充已有手动配置支持。DSH 深链接至少需要 CC Switch 4.0.26；AGY OpenAI Chat 深链接需要 4.0.49，显式模型限制需要 4.0.50，弹窗按实际功能显示版本与官方更新链接。浏览器不能自动读取本机 CCS 版本，不把旧客户端不支持伪装为链接生成成功即可使用。 | `connectHub.ts`、`ConnectHubView.vue`、`ccSwitchMinimumVersion`、`CcSwitchImportModal.vue` 及对应 tests；CC Switch 官方 v4.0.26 / v4.0.49 / v4.0.50 发布说明 |
+| WorkBuddy / CodeBuddy / ZCode（2026-12-12） | 接入中心与 CCS 弹窗均有三个入口。按 CC Switch 正式 v4.0.52 协议：WorkBuddy 使用 `app=workbuddy` / Chat Completions 完整地址；ZCode 使用 `app=zcode`，按分组选择受支持格式。CodeBuddy 尚无供应商深链接，提供明确标识的原生 `models.json` 复制及手动合并说明，绝不生成 `app=codebuddy` 失败链接；保留模型 ID、固定 API 主机和 Key，仅明确点击才复制；不猜测上下文/图片能力，不覆盖已有模型/白名单。三个卡片遵守 CCS 隐藏设置。 | `ccswitchImport.ts`、`CcSwitchImportModal.vue`、`connectHub.ts`、`ConnectHubView.vue` 及对应 tests；CC Switch v4.0.52 的 `deeplink/provider.rs` / `codebuddy_config.rs`、CodeBuddy 官方 CLI models 文档 |
 | Claude Desktop（2026-12-12） | CCS 弹窗及接入中心提供独立 `claude-desktop` 入口，原 Claude 选项明确标识 Claude Code。按 Key 分组输出 Anthropic / OpenAI Responses / Chat / Gemini 原生协议，由 CC Switch 正式解析器按协议和模型决定直连或本地路由；保留 Sonnet、Opus、Haiku 及可选 Fable 映射，空角色沿用主模型，不把 DeepSeek/GPT 原始名字直接冒充桌面版 Claude 角色 ID。提示切换后重启 Desktop、路由需保持 CCS 运行；基本导入要求 CCS 4.0.26，填写 Fable 则要求 4.0.52。API 固定 wanwuplus.com，官网跟随当前站点，模型权限和隐藏 CCS 设置不变。 | `ccswitchImport.ts`、`CcSwitchImportModal.vue`、`connectHub.ts`、`ConnectHubView.vue` 及对应 tests；CC Switch v4.0.52 `deeplink/provider.rs:fill_claude_desktop_card` 与 Desktop/深链接文档 |
 | Codex 唯一设备 | 默认账号唯一设备模式；稳定派生指纹，保留显式关闭及其他模式，不在升级时退回多设备随机身份。 | `backend/internal/service/openai_codex_fingerprint.go`、fingerprint tests；账号编辑入口 |
 | Codex 同步模型 | OpenAI OAuth 的「同步最新模型」仅采用目录中可见的 `gpt-6-astra`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`。成功取得目录后也提供已接入的 `gpt-image-2`、`gpt-image-2.6-flare`、`gpt-image-2.6-sunburst`，尊重上游明确隐藏或退役标记。绘图资格由上游账号决定。OpenAI API Key 和 Excel BPS 维持各自的模型发现方式。 | `backend/internal/service/upstream_models.go`、`upstream_models_test.go` |
