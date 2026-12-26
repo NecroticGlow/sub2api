@@ -71,6 +71,7 @@ var openAIAdvancedSchedulerSettingCache atomic.Value // *cachedOpenAIAdvancedSch
 var openAIAdvancedSchedulerSettingSF singleflight.Group
 
 type OpenAIAccountScheduleRequest struct {
+	UpstreamEffort          string
 	ObservationEffort       string
 	ObservationEffortScoped bool
 	priorityLatencyPool     *priorityLatencyPool
@@ -108,6 +109,8 @@ type OpenAIAccountScheduleRequest struct {
 }
 
 type OpenAIAccountScheduleDecision struct {
+	UpstreamCostTrace   *upstreamCostTrace    `json:"upstream_cost_trace,omitempty"`
+	UpstreamCost        *UpstreamCostDecision `json:"upstream_cost,omitempty"`
 	Layer               string
 	StickyPreviousHit   bool
 	StickySessionHit    bool
@@ -203,9 +206,10 @@ func (m *openAIAccountSchedulerMetrics) recordSwitch() {
 }
 
 type openAIAccountRuntimeStats struct {
-	attempts     priorityAttemptStats
-	accounts     sync.Map
-	accountCount atomic.Int64
+	attempts         priorityAttemptStats
+	upstreamAttempts priorityAttemptStats
+	accounts         sync.Map
+	accountCount     atomic.Int64
 	// Set once at construction; tests can supply a deterministic clock before use.
 	now func() time.Time
 }
@@ -430,6 +434,7 @@ func (s *defaultOpenAIAccountScheduler) attemptPreviousResponseLayer(
 	req OpenAIAccountScheduleRequest,
 	decision *OpenAIAccountScheduleDecision,
 ) (*AccountSelectionResult, bool, error) {
+	req = upstreamScheduleScopeFromContext(ctx, req)
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
 	if previousResponseID == "" || NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI ||
 		(req.StickyWeighted && req.PreviousResponseCanMove) {
@@ -479,6 +484,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
+	req = upstreamScheduleScopeFromContext(ctx, req)
 	if s.service != nil {
 		if err := s.service.checkRestrictedPreviousResponseOwner(ctx, req.GroupID, req.PreviousResponseID); err != nil {
 			return nil, decision, err
@@ -613,6 +619,10 @@ func (s *defaultOpenAIAccountScheduler) Select(
 				err = denied
 			}
 			if selection != nil {
+				if parseExtraInt(selection.Account.Extra["upstream_pool_id"]) > 0 {
+					evidence := upstreamCostEvidence(s.stats, ctx, selection.Account, req.GroupID, req.RequestedModel, priorityObservationFromContext(ctx, req.RequestedModel).endpoint, time.Now())
+					decision.UpstreamCost = &evidence
+				}
 				owned := ownedPriorityScheduleRequest(req)
 				selection.priorityRequest = &owned
 			}
@@ -915,6 +925,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (*AccountSelectionResult, bool, error) {
+	req = upstreamScheduleScopeFromContext(ctx, req)
 	sessionHash := strings.TrimSpace(req.SessionHash)
 	if (sessionHash == "" && openAISameAccountRetryFromContext(ctx).accountID <= 0) || s == nil || s.service == nil || (s.service.cache == nil && req.StickyAccountID <= 0) {
 		return nil, false, nil
@@ -1032,7 +1043,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		slog.Info("sticky_escape_triggered", "account_id", accountID, "reason", "priority_capacity_imbalance")
 		return nil, true, nil
 	}
-	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyForRequest(req, accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape && !req.EncryptedReasoning {
+	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyForRequest(req, accountID, escapeCfg, account); shouldEscape && !req.DisableStickyEscape && !req.EncryptedReasoning {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
@@ -1062,6 +1073,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if s.service.concurrencyService != nil {
 		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
+			if account.getExtraInt("upstream_pool_id") > 0 {
+				errorRate, ttft, _ = s.stats.poolRouteMetrics(req, account)
+			}
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
 				"reason", "concurrency_full",
@@ -1329,7 +1343,41 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	req OpenAIAccountScheduleRequest,
 	filtered []*Account,
 	loadMap map[int64]*AccountLoadInfo,
-) openAIAccountLoadPlan {
+) (plan openAIAccountLoadPlan) {
+	defer func() {
+		if req.RequireCompact || len(plan.candidates) < 2 {
+			return
+		}
+		accounts := make([]*Account, 0, len(plan.candidates))
+		var firstBPS bool
+		for i, c := range plan.candidates {
+			bps := c.account.IsExcelBPSEnabledForModel(req.RequestedModel)
+			if i == 0 {
+				firstBPS = bps
+			} else if bps != firstBPS {
+				return
+			}
+			accounts = append(accounts, c.account)
+		}
+		endpoint := priorityObservationFromContext(ctx, req.RequestedModel).endpoint
+		evidence := upstreamCostOrder(s.stats, ctx, accounts, req.GroupID, req.RequestedModel, endpoint, time.Now())
+		if len(evidence) < 2 {
+			return
+		}
+		// Expand top-K only when every peer meets the same quality and quote gate.
+		seen := make(map[int64]bool, len(plan.selectionOrder))
+		for _, c := range plan.selectionOrder {
+			seen[c.account.ID] = true
+		}
+		if !plan.priorityScheduling {
+			for _, c := range plan.candidates {
+				if !seen[c.account.ID] {
+					plan.selectionOrder = append(plan.selectionOrder, c)
+				}
+			}
+		}
+		sortUpstreamCostCandidates(plan.selectionOrder, evidence)
+	}()
 	allCandidates := make([]openAIAccountCandidateScore, 0, len(filtered))
 	for _, account := range filtered {
 		loadInfo, loadKnown := loadMap[account.ID]
@@ -1340,7 +1388,9 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		errorRate, ttft, hasTTFT := 0.0, 0.0, false
 		if s.stats != nil {
 			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
-			if req.ObservationEffortScoped {
+			if account.getExtraInt("upstream_pool_id") > 0 {
+				errorRate, ttft, hasTTFT = s.stats.poolRouteMetrics(req, account)
+			} else if req.ObservationEffortScoped {
 				e := s.stats.attempts.snapshot(priorityRequestAttemptKey(req, account.ID), s.stats.currentTime(), 10, 5)
 				errorRate, ttft, hasTTFT = 0, 0, false
 				if e.Successes+e.Failures >= 5 {
@@ -1381,7 +1431,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		}
 	}
 
-	plan := openAIAccountLoadPlan{
+	plan = openAIAccountLoadPlan{
 		allCandidates:             allCandidates,
 		candidates:                candidates,
 		staleSnapshotCompactRetry: staleSnapshotCompactRetry,
@@ -2493,6 +2543,21 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
+	if RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream {
+		if account.StreamOnly {
+			return false, "stream_only"
+		}
+		if !AccountEligibleForRequest(ctx, account) {
+			return false, "request_policy_paused"
+		}
+	}
+	endpoint := req.InboundEndpoint
+	if endpoint == "" && (req.RequiredCapability == OpenAIEndpointCapabilityResponses || req.RequiredCapability == OpenAIEndpointCapabilityChatCompletions) {
+		endpoint = string(req.RequiredCapability)
+	}
+	if upstreamSchedulingCapabilityBlocked(ctx, account, req.GroupID, req.RequestedModel, endpoint) {
+		return false, "upstream_capability_blocked"
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return false, "group_membership_changed"
 	}
@@ -2559,6 +2624,23 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	}
 	if !accountSupportsOpenAICapabilitiesForRequest(ctx, account, req.RequestedModel, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
+	}
+	var schedSvc *OpenAIGatewayService
+	var schedChannelSvc *ChannelService
+	if s != nil && s.service != nil {
+		schedSvc = s.service
+		schedChannelSvc = s.service.channelService
+	}
+	if req.RequiredCapability == OpenAIEndpointCapabilityCodexVideoRead {
+		if reason := openAIVideoReadAccountBridgeVetoReason(ctx, schedSvc, req.GroupID, account); reason != "" {
+			return false, reason
+		}
+		if reason := openAIVideoReadModelVetoReason(ctx, schedSvc, schedChannelSvc, req.GroupID, account, req.RequestedModel); reason != "" {
+			return false, reason
+		}
+	}
+	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
+		return false, reason
 	}
 	// 分组利润控制：不合格账号在候选过滤与抢槽后终检阶段即被排除，
 	// 排序/评分/粘性/熔断只在合格账号之间工作；named reason 进入 filter stats。
@@ -2888,6 +2970,9 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 		return selection, decision, err
 	}
 	selection, decision, err := selectAccount(ctx)
+	if errors.Is(err, ErrNoAvailableAccounts) && openAIMediaRouteExcluded(ctx) {
+		err = fmt.Errorf("%w: %w", err, ErrOpenAIMediaUnavailable)
+	}
 	ref, hasRefs := ctx.Value(deepseekReferencesKey{}).(deepseekReferences)
 	if err != nil || !hasRefs || ref.binding.accountID != 0 || selection == nil || selection.Account == nil {
 		return selection, decision, err
@@ -3164,7 +3249,22 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	platform string,
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
-) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+) (result *AccountSelectionResult, decision OpenAIAccountScheduleDecision, resultErr error) {
+	trace := &upstreamCostTrace{}
+	ctx = context.WithValue(ctx, upstreamCostTraceKey{}, trace)
+	defer func() {
+		if len(trace.Candidates) > 0 {
+			decision.UpstreamCostTrace = trace
+		}
+		if result != nil && result.Account != nil && parseExtraInt(result.Account.Extra["upstream_pool_id"]) > 0 {
+			evidence := upstreamCostEvidence(s.openaiAccountStats, ctx, result.Account, groupID, requestedModel, priorityObservationFromContext(ctx, requestedModel).endpoint, time.Now())
+			evidence.Reason = decision.Layer
+			decision.UpstreamCost = &evidence
+		}
+	}()
+	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead {
+		ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
+	}
 	if err := s.checkRestrictedPreviousResponseOwner(ctx, groupID, previousResponseID); err != nil {
 		return nil, OpenAIAccountScheduleDecision{}, err
 	}
@@ -3184,7 +3284,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		ctx = s.withOpenAIProfitControlGate(ctx, groupID)
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
-	decision := OpenAIAccountScheduleDecision{}
+	decision = OpenAIAccountScheduleDecision{}
 	if owner, _ := ctx.Value(deepseekFileAccountKey{}).(int64); owner > 0 {
 		if (platform != PlatformDeepseek && platform != PlatformOpenAI) || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
 			return nil, decision, ErrNoAvailableAccounts
@@ -3210,7 +3310,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		stickyAccountID, stickyReadErr = s.getStickySessionAccountID(ctx, groupID, sessionHash)
 	}
 	ctx = withOpenAIStickyBindingSnapshot(ctx, groupID, sessionHash, stickyAccountID, stickyReadErr == nil || errors.Is(stickyReadErr, ErrStickySessionNotFound))
-	scheduler := s.getOpenAIAccountScheduler(ctx, openAISameAccountRetryFromContext(ctx).accountID > 0 || platform == PlatformQwen || s.strictOpenAISessionAffinity(groupID, platform, requiredImageCapability) || openAIAgentRecoveryBound(ctx) || (platform == PlatformOpenAI && requiredImageCapability == "" && useUpstreamTokenCost && priorityApplies(priority, OpenAIAccountScheduleRequest{GroupID: groupID, RequestedModel: requestedModel, HistoryModel: observation.model})))
+	scheduler := s.getOpenAIAccountScheduler(ctx, openAISameAccountRetryFromContext(ctx).accountID > 0 || platform == PlatformQwen || s.strictOpenAISessionAffinity(groupID, platform, requiredImageCapability) || openAIAgentRecoveryBound(ctx) || (platform == PlatformOpenAI && requiredImageCapability == "" && priorityApplies(priority, OpenAIAccountScheduleRequest{GroupID: groupID, RequestedModel: requestedModel, HistoryModel: observation.model})))
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
 		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform); err != nil {
@@ -3308,7 +3408,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			legacySessionHash = ""
 		}
 		acceptLegacyAccount := func(account *Account) bool {
-			return s.isOpenAIAccountTransportCompatible(account, requiredTransport, requestedModel) &&
+			return !upstreamSchedulingCapabilityBlocked(ctx, account, groupID, requestedModel, observation.endpoint) &&
+				s.isOpenAIAccountTransportCompatible(account, requiredTransport, requestedModel) &&
 				accountSupportsOpenAICapabilitiesForRequest(ctx, account, requestedModel, requiredCapability, requiredImageCapability)
 		}
 		if requiredTransport == OpenAIUpstreamTransportAny || requiredTransport == OpenAIUpstreamTransportHTTPSSE {
@@ -3372,6 +3473,10 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 
 	stickyWeighted := s.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
+	failoverAffinity := groupFailoverAccountAffinity(ctx, groupID, sessionHash) != nil
+	if failoverAffinity {
+		stickyWeighted = false
+	} // explicit successful-session owner outranks weighted exploration
 	subscriptionPriority := s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)
 	stickyPreviousAccountID := int64(0)
 	if stickyWeighted && previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" && platform == PlatformOpenAI {
@@ -3379,8 +3484,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 
 	effort, effortScoped := observationEffort(ctx)
+	upstreamEffort, _ := ctx.Value(upstreamEffectiveEffortKey{}).(string)
 	return scheduler.Select(ctx, OpenAIAccountScheduleRequest{
-		ObservationEffort: effort, ObservationEffortScoped: effortScoped,
+		ObservationEffort: effort, ObservationEffortScoped: effortScoped, UpstreamEffort: upstreamEffort,
 		GroupID:                 groupID,
 		Platform:                platform,
 		SessionHash:             sessionHash,
@@ -3389,6 +3495,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		GuardianParentAccountID: guardianParentAccountID,
 		StickyPreviousAccountID: stickyPreviousAccountID,
 		StickyWeighted:          stickyWeighted,
+		DisableStickyEscape:     failoverAffinity,
 		SubscriptionPriority:    subscriptionPriority,
 		PreserveStickyBinding:   preserveGuardianParentBinding,
 		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
@@ -3415,7 +3522,8 @@ func accountSupportsOpenAICapabilities(ctx context.Context, account *Account, re
 }
 
 func accountSupportsOpenAICapabilitiesForRequest(ctx context.Context, account *Account, requestedModel string, requiredCapability OpenAIEndpointCapability, requiredImageCapability OpenAIImagesCapability) bool {
-	if openAIImageRequestRejection(ctx, account, requestedModel) != "" {
+	account = openAIAccountForModelProtocol(account, requestedModel)
+	if !mediaRouteAllows(ctx, account, requestedModel) || openAIImageRequestRejection(ctx, account, requestedModel) != "" {
 		return false
 	}
 	// A managed parent is routed by its selected connection; legacy BPS
@@ -3442,6 +3550,9 @@ func cloneExcludedAccountIDs(excludedIDs map[int64]struct{}) map[int64]struct{} 
 }
 
 func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Account, requiredTransport OpenAIUpstreamTransport, requestedModels ...string) bool {
+	if account != nil && len(requestedModels) > 0 && requiredTransport != OpenAIUpstreamTransportAny && requiredTransport != OpenAIUpstreamTransportHTTPSSE && openAIModelProtocolOverride(openAIAccountForModelProtocol(account, requestedModels[0])) == "chat_completions" {
+		return false
+	}
 	if account.HasManagedOpenAIConnections() && requiredTransport != OpenAIUpstreamTransportAny && requiredTransport != OpenAIUpstreamTransportHTTPSSE {
 		return false
 	}
@@ -3460,6 +3571,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 		return false
 	}
 	if requiredTransport == OpenAIUpstreamTransportResponsesWebsocketV2Ingress {
+		if s.isOpenAIWSIngressHandshakeCooling(account.ID) {
+			return false
+		}
 		if account.Platform == PlatformGrok {
 			return true
 		}
@@ -3473,6 +3587,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 		default:
 			return false
 		}
+	}
+	if requiredTransport == OpenAIUpstreamTransportResponsesWebsocketV2HTTPBridgeFallback {
+		return s.CanBridgeOpenAIWSIngressViaHTTP(account, requestedModels...)
 	}
 	return s.getOpenAIWSProtocolResolver().Resolve(account).Transport == requiredTransport
 }
@@ -3498,7 +3615,7 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		return false
 	}
 	var failure *UpstreamFailoverError
-	if !success && errors.As(observedErr, &failure) && failure.Reason == OpenAIWSModelUnavailableReason {
+	if !success && errors.As(observedErr, &failure) && (failure.Reason == OpenAIWSModelUnavailableReason || failure.Reason == OpenAIMediaUnsupportedReason) {
 		return false
 	}
 	if s != nil && s.rateLimitService != nil {
@@ -4148,4 +4265,56 @@ func calcLoadSkewByMoments(sum float64, sumSquares float64, count int) float64 {
 		variance = 0
 	}
 	return math.Sqrt(variance)
+}
+
+// upstreamSchedulingCapabilityBlocked is shared by advanced and legacy routing.
+func upstreamSchedulingCapabilityBlocked(ctx context.Context, account *Account, groupID *int64, model, endpoint string) bool {
+	if account == nil {
+		return false
+	}
+	if endpoint == "" {
+		endpoint = priorityObservationFromContext(ctx, model).endpoint
+	}
+	switch strings.TrimSpace(endpoint) {
+	case "/v1/responses", "responses":
+		endpoint = "responses"
+	case "/v1/chat/completions", "chat_completions":
+		endpoint = "chat_completions"
+	default:
+		return false
+	}
+	effort, _ := ctx.Value(upstreamEffectiveEffortKey{}).(string)
+	return UpstreamCapabilityBlocked(account, groupID, account.GetMappedModel(model), endpoint, effort)
+}
+
+// CheckUpstreamWSTurnCapability refreshes the bound account before each turn.
+func (s *OpenAIGatewayService) CheckUpstreamWSTurnCapability(ctx context.Context, account *Account, groupID *int64, model string, body []byte) error {
+	if account == nil {
+		return ErrNoAvailableAccounts
+	}
+	if parseExtraInt(account.Extra["upstream_pool_id"]) <= 0 {
+		return nil
+	}
+	account, err := s.accountRepo.GetByID(ctx, account.ID)
+	if err != nil {
+		return err
+	}
+	if account == nil {
+		return ErrNoAvailableAccounts
+	}
+	ctx = WithUpstreamEffectiveEffort(ctx, body)
+	if upstreamSchedulingCapabilityBlocked(ctx, account, groupID, model, "responses") {
+		return ErrNoAvailableAccounts
+	}
+	return nil
+}
+
+func upstreamScheduleScopeFromContext(ctx context.Context, req OpenAIAccountScheduleRequest) OpenAIAccountScheduleRequest {
+	if effort, ok := ctx.Value(upstreamEffectiveEffortKey{}).(string); ok {
+		req.UpstreamEffort = effort
+	}
+	if req.InboundEndpoint == "" {
+		req.InboundEndpoint = priorityObservationFromContext(ctx, req.RequestedModel).endpoint
+	}
+	return req
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -191,7 +192,8 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, anthropicBase, body)
 
 	setAnthropicToolMarkupScope(c, account, modelID, body)
-	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
+	upstreamCtx := withNonStreamUpstreamDrain(ctx, reqStream)
+	req, err := http.NewRequestWithContext(upstreamCtx, "POST", targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -791,12 +793,36 @@ type betaPolicyResult struct {
 	filterSet map[string]struct{} // tokens to filter (may be nil)
 }
 
+type betaPolicyGroupKey struct{}
+
+// WithBetaPolicyGroup binds the actual scheduling group for one attempt.
+// An account may be shared by several groups. Neither its memberships nor the
+// original billing group identify the active group after fallback.
+func WithBetaPolicyGroup(ctx context.Context, groupID *int64) context.Context {
+	return context.WithValue(ctx, betaPolicyGroupKey{}, derefGroupID(groupID))
+}
+
+func (r BetaPolicyRule) allowsFilterException(ctx context.Context, accountID int64) bool {
+	if accountID > 0 && slices.Contains(r.AllowAccountIDs, accountID) {
+		return true
+	}
+	if len(r.AllowGroupIDs) == 0 {
+		return false
+	}
+	groupID, _ := ctx.Value(betaPolicyGroupKey{}).(int64)
+	return groupID > 0 && slices.Contains(r.AllowGroupIDs, groupID)
+}
+
 // evaluateBetaPolicy loads settings once and evaluates all rules against the given request.
 func (s *GatewayService) evaluateBetaPolicy(ctx context.Context, betaHeader string, account *Account, model string) betaPolicyResult {
-	if s.settingService == nil {
+	return evaluateAnthropicBetaPolicy(ctx, s.settingService, betaHeader, account, model)
+}
+
+func evaluateAnthropicBetaPolicy(ctx context.Context, settingsService *SettingService, betaHeader string, account *Account, model string) betaPolicyResult {
+	if settingsService == nil {
 		return betaPolicyResult{}
 	}
-	settings, err := s.settingService.GetBetaPolicySettings(ctx)
+	settings, err := settingsService.GetBetaPolicySettings(ctx)
 	if err != nil || settings == nil {
 		return betaPolicyResult{}
 	}
@@ -818,6 +844,10 @@ func (s *GatewayService) evaluateBetaPolicy(ctx context.Context, betaHeader stri
 				result.blockErr = &BetaBlockedError{Message: msg}
 			}
 		case BetaPolicyActionFilter:
+			// Exempt only this rule. A separate block or filter still applies.
+			if rule.allowsFilterException(ctx, account.ID) {
+				continue
+			}
 			if result.filterSet == nil {
 				result.filterSet = make(map[string]struct{})
 			}
@@ -1069,11 +1099,22 @@ func truncateForLog(b []byte, maxBytes int) string {
 	return s
 }
 
+// 本机 IPv6 只能在当前主机绑定，不能作为 proxy 参数交给远端中继。
+func (a *Account) anthropicTransportProxyURL() string {
+	if a.ProxyID == nil || a.Proxy == nil {
+		return ""
+	}
+	if !a.Proxy.IsNativeIPv6() && a.IsCustomBaseURLEnabled() && a.GetCustomBaseURL() != "" {
+		return ""
+	}
+	return a.Proxy.URL()
+}
+
 // buildCustomRelayURL 构建自定义中继转发 URL
 // 在 path 后附加 beta=true 和可选的 proxy 查询参数
 func (s *GatewayService) buildCustomRelayURL(baseURL, path string, account *Account) string {
 	u := strings.TrimRight(baseURL, "/") + path + "?beta=true"
-	if account.ProxyID != nil && account.Proxy != nil {
+	if account.ProxyID != nil && account.Proxy != nil && !account.Proxy.IsNativeIPv6() {
 		proxyURL := account.Proxy.URL()
 		if proxyURL != "" {
 			u += "&proxy=" + url.QueryEscape(proxyURL)

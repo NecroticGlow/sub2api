@@ -30,6 +30,17 @@ runtime:
     buckets: [] # e.g. ["17:openai:single"] (synthetic group ID)
     max_age_seconds: 900
 
+# Optional native IPv6 egress. Leave both values empty to disable.
+# 原生 IPv6 出口。默认关闭，启用时两项必填。详见 docs/native-ipv6-egress.md。
+# Requires Linux, iproute2 and CAP_NET_ADMIN for ip. Docker also needs host networking.
+# 仅限 Linux，ip 命令需要 CAP_NET_ADMIN。Docker 还需要使用宿主机网络。
+native_ipv6:
+  # Routed public IPv6 network (/64 to /120), without host bits.
+  # 可用的公网 IPv6 网络前缀，长度 /64 至 /120，主机位必须为零。
+  prefix: ""
+  # Interface name on this host, for example eth0. 本机承载该网段的网卡名。
+  interface: ""
+
 # Sub2API Configuration File
 # Sub2API 配置文件
 #
@@ -97,6 +108,14 @@ server:
   # Applies to all requests, especially important for h2c first request memory protection
   # 适用于所有请求，对 h2c 第一请求的内存保护尤为重要
   max_request_body_size: 268435456
+  # Graceful shutdown & process-level blue-green reload settings
+  # 优雅停机与进程级蓝绿热升级/热重启配置：
+  # - shutdown_drain_seconds: Keep serving with /health=503 for this many seconds on external stop (default: 0)
+  # - shutdown_timeout_seconds: Max wait for in-flight requests on full SIGTERM/SIGINT stop (default: 5)
+  # - graceful_reload_timeout_seconds: Max wait for in-flight HTTP/SSE/WebSocket streams on old worker during hot reload/upgrade (default: 600)
+  shutdown_drain_seconds: 0
+  shutdown_timeout_seconds: 5
+  graceful_reload_timeout_seconds: 600
   # HTTP/2 Cleartext (h2c) configuration
   # HTTP/2 Cleartext (h2c) 配置
   h2c:
@@ -379,6 +398,26 @@ gateway:
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432
+  # See docs/responses-history-images.md for rollout and limits.
+  # Responses history image budget (MiB): off (default), warn only, or compact.
+  # Responses 历史图片预算：off 关闭，warn 仅告警，compact 允许精简历史图片。
+  responses_history_images:
+    mode: "off"
+    # Also apply to DeepSeek groups. Rewriting requires native Responses accounts.
+    # 纳入 DeepSeek 分组。仅原生 Responses 账号支持改写。
+    enable_deepseek: false
+    # Lossy fallback for listed keys in compact mode only, after thumbnails exceed max_mib.
+    # 仅在 compact 模式缩图后仍超过 max_mib 时，允许用文字标记替换旧工具图片。
+    omit_old_images: false
+    # 0 < warn_mib < compact_mib < max_mib <= 256
+    warn_mib: 60
+    compact_mib: 80
+    max_mib: 96
+    # warn/compact require quoted positive decimal client API Key IDs, e.g. ["101", "202"].
+    # 仅精确匹配列出的客户端 API Key ID。空列表不匹配任何 Key，warn/compact 模式下不可为空。
+    # YAML 必须用带引号的十进制正整数字符串，不允许裸数字、前导零、符号或空格。
+    # Environment / 环境变量：GATEWAY_RESPONSES_HISTORY_IMAGES_API_KEY_IDS=101,202
+    api_key_ids: []
   # Default for first-party ChatGPT/Codex HTTP Responses: zstd, gzip, or "off".
   # 只影响 ChatGPT/Codex 出站 HTTP Responses；修改后重启网关。
   openai_codex_request_compression: zstd
@@ -449,6 +488,23 @@ gateway:
   # 为每个 OpenAI OAuth 账号固定唯一且稳定的 Codex 设备指纹；默认开启。
   # 单个账号可在 extra 中显式设置 codex_fingerprint_mode: off 关闭。
   openai_account_unique_fingerprint_enabled: true
+  # Enable opt-in temporary MP4 staging (/v1/files) and server-side video_read bridging
+  # for non-streaming /v1/responses requests backed by direct OpenAI OAuth credentials
+  # (OpenAI API key accounts backed by OAuth/video_read relays can opt in per account via
+  # extra.codex_video_read_bridge=true and never inherit global/channel enablement).
+  # 是否为直连 OpenAI OAuth 账号开启可选的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接
+  # （上游为 OAuth/video_read 网关的 OpenAI API Key 账号可在账号级显式开启 extra.codex_video_read_bridge=true，
+  # 不会随全局或渠道开关隐式开启）。
+  #
+  # Default false keeps /v1/files disabled and passes /v1/responses requests untouched.
+  # Can also be overridden per channel (features_config.codex_video_read_bridge) or per
+  # account (extra.codex_video_read_bridge) with account -> channel -> global precedence.
+  # Staged MP4 bytes stay strictly in-process (never written to disk or Redis); multi-replica
+  # deployments must route /v1/files and /v1/responses with caller/Authorization sticky affinity.
+  # 默认 false：关闭 /v1/files 且不拦截任何请求；也支持在渠道 features_config.codex_video_read_bridge
+  # 或账号 extra.codex_video_read_bridge 按「账号 -> 渠道 -> 全局」优先级覆写。
+  # 暂存 MP4 仅驻留单实例进程内存（不落盘、不写 Redis），多副本部署需在负载均衡层按 Authorization 保持会话亲和。
+  codex_video_read_bridge_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #
@@ -715,6 +771,12 @@ gateway:
   # 可选 Redis 工具回放/目录共享；默认关闭。稳定 session_id 下按账号/API Key 隔离。
   # 启用后 Redis 故障明确失败，不回退到本地历史。
   excel_bps_state_redis_enabled: false
+  # Non-streaming requests (Anthropic gateway): after the client disconnects, keep waiting
+  # for the upstream response up to this many seconds so usage is still billed; 0=cancel at once.
+  # The upstream response-header wait (response_header_timeout) still applies.
+  # 非流式请求（Anthropic 网关）客户端断开后继续等待上游并照常计费的上限（秒），0=断开即取消；
+  # 等待上游响应头仍受 response_header_timeout 约束。
+  non_stream_client_disconnect_timeout: 1800
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
@@ -800,6 +862,9 @@ gateway:
     # Slot cleanup interval (duration)
     # 并发槽位清理周期（时间段）
     slot_cleanup_interval: 30s
+    # Skip clearing other processes' Redis concurrency slots on startup (auto-enabled during hot reload; set true for multi-replica deployments)
+    # 启动时不清理其他进程持有的并发槽位（进程级热升级时自动生效；多副本部署建议设为 true）
+    skip_startup_slot_cleanup: false
     # 是否允许受控回源到 DB（默认 true，保持现有行为）
     db_fallback_enabled: true
     # 受控回源超时（秒），0 表示不额外收紧超时
@@ -1546,6 +1611,7 @@ update:
 #
 # 换其它厂商对象存储：只要它兼容 S3 API 即可直接用；如需完全自定义，实现
 # service.ImageStorage 接口（Save(ctx, key, contentType, data) -> url）即可。
+image_task_result_ttl_seconds: 86400
 image_storage:
   enabled: false
   # S3 兼容端点。AWS 官方可留空；R2 形如 https://<account_id>.r2.cloudflarestorage.com

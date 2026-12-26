@@ -14,6 +14,7 @@ import (
 	"log/slog"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/nativeipv6"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -177,6 +178,9 @@ func (h *AccountHandler) ExportData(c *gin.Context) {
 	dataProxies := make([]DataProxy, 0, len(proxies))
 	for i := range proxies {
 		p := proxies[i]
+		if p.IsNativeIPv6() {
+			continue
+		}
 		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password)
 		proxyKeyByID[p.ID] = key
 		bpsProxyKeyByID[p.ID] = buildBPSProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password)
@@ -341,6 +345,9 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 	proxyNameToID := make(map[string]int64, len(existingProxies))
 	for i := range existingProxies {
 		p := existingProxies[i]
+		if p.IsNativeIPv6() {
+			continue
+		}
 		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password)
 		proxyKeyToID[key] = p.ID
 		registerBPSProxy(p)
@@ -815,6 +822,9 @@ func validateDataProxy(item DataProxy) error {
 	}
 	if strings.TrimSpace(item.Host) == "" {
 		return errors.New("proxy host is required")
+	}
+	if item.Protocol == nativeipv6.Scheme {
+		return errors.New("IPv6 egress addresses belong to one server and cannot be imported; allocate a new one instead")
 	}
 	if item.Port <= 0 || item.Port > 65535 {
 		return errors.New("proxy port is invalid")

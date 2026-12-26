@@ -85,6 +85,16 @@ func RateMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldRateMultiplier, v))
 }
 
+// SubsiteDistributable applies equality check predicate on the "subsite_distributable" field. It's identical to SubsiteDistributableEQ.
+func SubsiteDistributable(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteMinRateMultiplier applies equality check predicate on the "subsite_min_rate_multiplier" field. It's identical to SubsiteMinRateMultiplierEQ.
+func SubsiteMinRateMultiplier(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
 // PeakRateEnabled applies equality check predicate on the "peak_rate_enabled" field. It's identical to PeakRateEnabledEQ.
 func PeakRateEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldPeakRateEnabled, v))
@@ -188,6 +198,11 @@ func ImagePrice2k(v float64) predicate.Group {
 // ImagePrice4k applies equality check predicate on the "image_price_4k" field. It's identical to ImagePrice4kEQ.
 func ImagePrice4k(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldImagePrice4k, v))
+}
+
+// ImagePrice8k applies equality check predicate on the "image_price_8k" field. It's identical to ImagePrice8kEQ.
+func ImagePrice8k(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImagePrice8k, v))
 }
 
 // BatchImageDiscountMultiplier applies equality check predicate on the "batch_image_discount_multiplier" field. It's identical to BatchImageDiscountMultiplierEQ.
@@ -698,6 +713,66 @@ func RateMultiplierLT(v float64) predicate.Group {
 // RateMultiplierLTE applies the LTE predicate on the "rate_multiplier" field.
 func RateMultiplierLTE(v float64) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldRateMultiplier, v))
+}
+
+// SubsiteDistributableEQ applies the EQ predicate on the "subsite_distributable" field.
+func SubsiteDistributableEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteDistributableNEQ applies the NEQ predicate on the "subsite_distributable" field.
+func SubsiteDistributableNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteMinRateMultiplierEQ applies the EQ predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierNEQ applies the NEQ predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierIn applies the In predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldSubsiteMinRateMultiplier, vs...))
+}
+
+// SubsiteMinRateMultiplierNotIn applies the NotIn predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldSubsiteMinRateMultiplier, vs...))
+}
+
+// SubsiteMinRateMultiplierGT applies the GT predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierGTE applies the GTE predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierLT applies the LT predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierLTE applies the LTE predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierIsNil applies the IsNil predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldSubsiteMinRateMultiplier))
+}
+
+// SubsiteMinRateMultiplierNotNil applies the NotNil predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldSubsiteMinRateMultiplier))
 }
 
 // PeakRateEnabledEQ applies the EQ predicate on the "peak_rate_enabled" field.
@@ -1578,6 +1653,56 @@ func ImagePrice4kIsNil() predicate.Group {
 // ImagePrice4kNotNil applies the NotNil predicate on the "image_price_4k" field.
 func ImagePrice4kNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldImagePrice4k))
+}
+
+// ImagePrice8kEQ applies the EQ predicate on the "image_price_8k" field.
+func ImagePrice8kEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kNEQ applies the NEQ predicate on the "image_price_8k" field.
+func ImagePrice8kNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kIn applies the In predicate on the "image_price_8k" field.
+func ImagePrice8kIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldImagePrice8k, vs...))
+}
+
+// ImagePrice8kNotIn applies the NotIn predicate on the "image_price_8k" field.
+func ImagePrice8kNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldImagePrice8k, vs...))
+}
+
+// ImagePrice8kGT applies the GT predicate on the "image_price_8k" field.
+func ImagePrice8kGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kGTE applies the GTE predicate on the "image_price_8k" field.
+func ImagePrice8kGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kLT applies the LT predicate on the "image_price_8k" field.
+func ImagePrice8kLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kLTE applies the LTE predicate on the "image_price_8k" field.
+func ImagePrice8kLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kIsNil applies the IsNil predicate on the "image_price_8k" field.
+func ImagePrice8kIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldImagePrice8k))
+}
+
+// ImagePrice8kNotNil applies the NotNil predicate on the "image_price_8k" field.
+func ImagePrice8kNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldImagePrice8k))
 }
 
 // BatchImageDiscountMultiplierEQ applies the EQ predicate on the "batch_image_discount_multiplier" field.

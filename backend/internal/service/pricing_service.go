@@ -242,6 +242,10 @@ type tokenPriceOverrides struct {
 // LiteLLMModelPricing LiteLLM价格数据结构
 // 只保留我们需要的字段，使用指针来处理可能缺失的值
 type LiteLLMModelPricing struct {
+	operatorProfile                     *CatalogProfile
+	operatorRule                        *catalogRule
+	catalogSource                       string
+	managedTokenRates                   bool
 	domesticLedgerModel                 string   // canonical ID of the reviewed CNY numeric baseline
 	CacheCreationInputTokenCost12h      *float64 `json:"cache_creation_input_token_cost_12h,omitempty"`
 	CacheCreationInputTokenCostExplicit bool     `json:"-"`
@@ -312,6 +316,7 @@ type LiteLLMRawEntry struct {
 type PricingService struct {
 	cfg          *config.Config
 	remoteClient PricingRemoteClient
+	catalog      priceCatalogRuntime
 	mu           sync.RWMutex
 	pricingData  map[string]*LiteLLMModelPricing
 	lastUpdated  time.Time
@@ -344,13 +349,14 @@ func (s *PricingService) Initialize() error {
 	}
 
 	// 首次加载价格数据
-	if err := s.checkAndUpdatePricing(); err != nil {
-		logger.LegacyPrintf("service.pricing", "[Pricing] Initial load failed, using fallback: %v", err)
-		if err := s.useFallbackPricing(); err != nil {
-			return fmt.Errorf("failed to load pricing data: %w", err)
+	if !s.catalogManaged() {
+		if err := s.checkAndUpdatePricing(); err != nil {
+			logger.LegacyPrintf("service.pricing", "[Pricing] Initial load failed, using fallback: %v", err)
+			if err := s.useFallbackPricing(); err != nil {
+				return fmt.Errorf("failed to load pricing data: %w", err)
+			}
 		}
 	}
-
 	// 启动定时更新
 	s.startUpdateScheduler()
 
@@ -397,12 +403,12 @@ func (s *PricingService) startUpdateScheduler() {
 		for {
 			select {
 			case <-ticker.C:
-				if remoteEnabled {
+				if remoteEnabled && !s.catalogManaged() {
 					if err := s.syncWithRemote(); err != nil {
 						logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)
 					}
 				}
-				if watchCustom {
+				if watchCustom && !s.catalogManaged() {
 					s.reloadIfCustomFilesChanged()
 				}
 			case <-s.stopCh:
@@ -622,7 +628,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
+	s.installFilePricesLocked(data)
 	s.customFilesHash = fingerprint
 	s.mu.Unlock()
 
@@ -689,7 +695,7 @@ func (s *PricingService) downloadPricingData() error {
 	// 更新内存数据
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
+	s.installFilePricesLocked(data)
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
 	s.customFilesHash = customFilesHash
@@ -1114,9 +1120,17 @@ func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModel
 	if err != nil {
 		return nil, "", err
 	}
+	for _, p := range data {
+		p.catalogSource = "synced"
+	}
 	data = s.mergeFallbackPricingData(data)
 	data = s.mergeDomesticPricingDefaults(data)
 	data = s.mergeOverrideOnlyModels(data)
+	for name := range s.loadPricingOverrideEntries() {
+		if p := data[name]; p != nil {
+			p.catalogSource = "file"
+		}
+	}
 	return data, fingerprint, nil
 }
 
@@ -1138,7 +1152,14 @@ func (s *PricingService) loadPricingData(filePath string) error {
 
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, pricingData)
-	s.pricingData = pricingData
+	if fallback, err := os.ReadFile(s.cfg.Pricing.FallbackFile); err == nil && bytes.Equal(fallback, data) {
+		for _, p := range pricingData {
+			if p.catalogSource == "synced" {
+				p.catalogSource = "builtin"
+			}
+		}
+	}
+	s.installFilePricesLocked(pricingData)
 	s.localHash = hashStr
 	s.customFilesHash = customFilesHash
 
@@ -1293,6 +1314,9 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 
 	// 标准化模型名称（同时兼容 "models/xxx"、VertexAI 资源名等前缀）
 	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	if p := s.pricingData[modelLower]; p != nil && p.catalogSource == "manual" {
+		return p
+	}
 	lookupCandidates := s.buildModelLookupCandidates(modelLower)
 
 	// 1~3. 确定性识别（精确名 / 已知拼写变体 / 去掉日期版本后缀）
@@ -1301,7 +1325,7 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	}
 
 	// 4. 基于模型系列匹配（Claude）
-	if pricing := s.matchByModelFamily(lookupCandidates[0]); pricing != nil {
+	if pricing := s.matchByModelFamily(lookupCandidates[0]); pricing != nil && pricing.operatorRule == nil {
 		return pricing
 	}
 
@@ -1313,7 +1337,9 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	// BillingService 剥 tag 二级确定性查价中命中。无 tag 的连字符形态如 Antigravity 的
 	// "gpt-oss-120b-medium" 不在排除内，保持进 OpenAI 链的既有行为。
 	if strings.HasPrefix(lookupCandidates[0], "gpt-") && !strings.Contains(lookupCandidates[0], ":") {
-		return s.matchOpenAIModel(lookupCandidates[0])
+		if p := s.matchOpenAIModel(lookupCandidates[0]); p != nil && p.operatorRule == nil {
+			return p
+		}
 	}
 
 	return nil
@@ -1377,6 +1403,9 @@ func (s *PricingService) GetIdentifiedModelPricing(modelName string) *LiteLLMMod
 	defer s.mu.RUnlock()
 
 	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	if p := s.pricingData[modelLower]; p != nil && p.catalogSource == "manual" {
+		return p
+	}
 	if modelLower == "" {
 		return nil
 	}
@@ -1894,6 +1923,9 @@ func (s *PricingService) GetStatus() map[string]any {
 
 // ForceUpdate 强制更新
 func (s *PricingService) ForceUpdate() error {
+	if s.catalogManaged() {
+		return invalidCatalog("Use the catalog preview and approval workflow.")
+	}
 	return s.downloadPricingData()
 }
 

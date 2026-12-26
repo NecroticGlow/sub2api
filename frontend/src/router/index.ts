@@ -199,6 +199,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'modelPlaza.title'
     }
   },
+  {
+    path: '/public/transit',
+    name: 'PublicTransit',
+    component: () => import('@/views/public/PublicTransitView.vue'),
+    meta: { requiresAuth: false, title: 'Public Transit', titleKey: 'publicTransit.title' }
+  },
 
   // ==================== User Routes ====================
   {
@@ -223,10 +229,27 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/user/ConnectHubView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Connection Hub', titleKey: 'connectHub.title' }
   },
-  {path:'/my-sites',name:'SubsiteConsole',component:()=>import('@/views/user/SubsiteConsoleView.vue'),meta:{requiresAuth:true,title:'Subsites',titleKey:'companySites.title'}},
+  {
+    path: '/my-sites',
+    name: 'SubsiteConsole',
+    component: () => import('@/views/user/SubsiteConsoleView.vue'),
+    meta: { requiresAuth: true, title: 'Subsites', titleKey: 'companySites.settings' }
+  },
+  {
+    path: '/my-sites/pricing',
+    name: 'SubsitePricing',
+    component: () => import('@/views/user/SubsitePricingView.vue'),
+    meta: { requiresAuth: true, title: 'Channel pricing', titleKey: 'companySites.groups' }
+  },
+  {
+    path: '/my-sites/customers',
+    name: 'SubsiteCustomers',
+    component: () => import('@/views/user/SubsiteCustomersView.vue'),
+    meta: { requiresAuth: true, title: 'Customers and settlements', titleKey: 'companySites.customerLedger' }
+  },
   {path:'/teams',name:'Teams',component:()=>import('@/views/user/TeamsView.vue'),meta:{requiresAuth:true,title:'Teams',titleKey:'teams.title'}},
-  {path:'/teams/invite/:token',name:'TeamInviteAccept',component:()=>import('@/views/user/TeamInviteAcceptView.vue'),meta:{requiresAuth:true,title:'Team invitation'}},
-  {path:'/teams/:id',name:'TeamWorkspace',component:()=>import('@/views/user/TeamWorkspaceView.vue'),meta:{requiresAuth:true,title:'Team'}},
+  {path:'/teams/invite/:token',name:'TeamInviteAccept',component:()=>import('@/views/user/TeamInviteAcceptView.vue'),meta:{requiresAuth:false,title:'Team invitation',titleKey:'teams.invitePage.title'}},
+  {path:'/teams/:id',name:'TeamWorkspace',component:()=>import('@/views/user/TeamWorkspaceView.vue'),meta:{requiresAuth:true,title:'Team',titleKey:'teams.workspace.title'}},
   {
     path: '/keys',
     name: 'Keys',
@@ -275,6 +298,12 @@ const routes: RouteRecordRaw[] = [
     name: 'Billing',
     component: () => import('@/views/user/BillingView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Billing', titleKey: 'billing.title', descriptionKey: 'billing.description' }
+  },
+  {
+    path: '/catfk',
+    name: 'CatfkRecharge',
+    component: () => import('@/views/user/CatfkRechargeView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Card top-up', titleKey: 'billing.catfk.title' }
   },
   {
     path: '/redeem',
@@ -353,6 +382,24 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'mcp.title',
       descriptionKey: 'mcp.description'
     }
+  },
+  {
+    path: '/app-oauth/authorize',
+    name: 'AppOAuthAuthorize',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorize application', titleKey: 'apps.authorize' }
+  },
+  {
+    path: '/settings/app-grants',
+    name: 'AppGrants',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorized apps', titleKey: 'apps.grants' }
+  },
+  {
+    path: '/admin/oauth-apps',
+    name: 'OAuthApps',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'OAuth apps', titleKey: 'apps.title' }
   },
   {
     path: '/oauth/mcp/authorize',
@@ -447,7 +494,7 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: false,
       requiresAdmin: false,
       title: 'Payment Result',
-      titleKey: 'payment.result.success',
+      titleKey: 'payment.result.title',
       requiresPayment: false
     }
   },
@@ -535,6 +582,18 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, requiresRequestCapture: true, titleKey: 'admin.requestCapture.title' }
   },
   {
+    path: '/admin/public-transit',
+    name: 'AdminPublicTransit',
+    component: () => import('@/views/admin/PublicTransitPreviewView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Public Transit Preview',
+      titleKey: 'publicTransit.title',
+      descriptionKey: 'publicTransit.subtitle'
+    }
+  },
+  {
     path: '/admin/ops',
     name: 'AdminOps',
     component: () => import('@/views/admin/ops/OpsDashboard.vue'),
@@ -587,6 +646,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.groups.title',
       descriptionKey: 'admin.groups.description'
     }
+  },
+  {
+    path: '/admin/price-catalog',
+    name: 'AdminPriceCatalog',
+    component: () => import('@/views/admin/PriceCatalogView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Global model prices', titleKey: 'priceCatalog.title' }
   },
   {
     path: '/admin/channels',
@@ -672,9 +737,10 @@ const routes: RouteRecordRaw[] = [
   { path: '/admin/channel-config', name: 'AdminChannelConfig', component: () => import('@/views/admin/ChannelConfigView.vue'), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'channelConfig.title' } },
   { path: '/admin/channel-operations', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'channels' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
   { path: '/admin/upstream-channels', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'channels' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
-  { path: '/admin/profit-operations', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'profit' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/profit-operations', name: 'AdminProfitOperations', component: () => import('@/views/admin/ProfitOperationsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'profitOps.title', descriptionKey: 'profitOps.description' } },
   { path: '/admin/smart-ops', redirect: '/admin/account-quality', meta: { requiresAuth: true, requiresAdmin: true } },
   { path: '/admin/ai-ops', name: 'AdminAIOps', component: () => import('@/views/admin/AIOpsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'AI operations', titleKey: 'aiOps.title', descriptionKey: 'aiOps.description' } },
+  { path: '/admin/usage-discount', name: 'AdminUsageDiscountPreview', component: () => import('@/views/admin/UsageDiscountPreview.vue'), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'usageDiscount.title' } },
   { path: '/admin/controlled-experiments', name: 'AdminControlledExperiments', component: () => import('@/views/admin/ControlledExperimentsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Controlled experiments', titleKey: 'controlledExperiments.title', descriptionKey: 'controlledExperiments.description' } },
   { path: '/admin/pelican-tests', name: 'AdminPelicanTests', component: () => import('@/views/admin/PelicanTestsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Pelican Showcase', titleKey: 'pelicanTests.title', descriptionKey: 'pelicanTests.description' } },
   { path: '/admin/token-guard-v2', name: 'AdminTokenGuardV2', component: () => import('@/views/admin/ops/TokenGuardV2View.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Credential Operations', titleKey: 'tokenGuardV2.title', descriptionKey: 'tokenGuardV2.description' } },
@@ -981,7 +1047,7 @@ let authInitialized = false
 const navigationLoading = useNavigationLoadingState()
 // 延迟初始化预加载，传入 router 实例
 let routePrefetch: ReturnType<typeof useRoutePrefetch> | null = null
-const BACKEND_MODE_ALLOWED_PATHS = ['/login', '/key-usage', '/setup', '/payment/result', '/payment/airwallex', '/legal']
+const BACKEND_MODE_ALLOWED_PATHS = ['/login', '/key-usage', '/setup', '/payment/result', '/payment/airwallex', '/legal', '/public/transit']
 const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/callback',
   '/auth/linuxdo/callback',
@@ -1116,6 +1182,23 @@ router.beforeEach(async (to, _from, next) => {
         return
       }
     }
+    // Public transit: keep the API and the visual page independently
+    // configurable. Administrators can still open the public route while
+    // tuning it; anonymous and regular users are redirected when the page is
+    // explicitly disabled.
+    if (to.path === '/public/transit' && !authStore.isAdmin) {
+      if (!appStore.publicSettingsLoaded) {
+        try {
+          await appStore.fetchPublicSettings()
+        } catch (error) {
+          console.warn('Failed to load public transit settings in route guard', error)
+        }
+      }
+      if (appStore.cachedPublicSettings?.public_transit_page_enabled !== true) {
+        next(authStore.isAuthenticated ? '/dashboard' : '/home')
+        return
+      }
+    }
     // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup)
     if (appStore.backendModeEnabled && !authStore.isAuthenticated) {
       const isAllowed = isBackendModePublicRouteAllowed(to.path, authStore.hasPendingAuthSession)
@@ -1173,12 +1256,17 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresSupportTickets) && !appStore.publicSettingsLoaded) {
+  if ((to.name === 'CatfkRecharge' || to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresSupportTickets) && !appStore.publicSettingsLoaded) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
       console.warn('Failed to load public settings in route guard', error)
     }
+  }
+
+  if (to.name === 'CatfkRecharge' && appStore.cachedPublicSettings?.catfk_enabled !== true) {
+    next('/dashboard')
+    return
   }
 
   // Only an explicit value from successfully loaded settings can disable a route.

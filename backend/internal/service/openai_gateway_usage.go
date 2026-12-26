@@ -285,7 +285,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if !isGrokVideoUsageResult(result, nil) {
 		ApplyOpenAIImageBillingResolution(result)
 	}
-	logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+	turnTier, hasTurnTier := resolveOpenAITurnUsageServiceTiers(billingAccount, result)
+	if hasTurnTier {
+		logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, turnTier)
+		if turnTier.Billing != "" {
+			tier := turnTier.Billing
+			result.ServiceTier = &tier
+		} else {
+			result.ServiceTier = nil
+		}
+	} else {
+		logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+	}
 
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
@@ -313,7 +324,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// only changes account cost statistics). A value of 5 offsets a 0.2x group
 	// for this account and restores a 1.0x user charge.
 	multiplier *= account.UserGroupRateMultiplier()
-	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
+	// token 倍率叠加高峰因子；独立生图倍率和图片按次倍率不受影响。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
 	// 变价）；未装配 PricingAt 的路径回退记录时刻，保持既有行为。不并入上面的
 	// Resolve，以免污染 user:group 倍率缓存。
@@ -413,10 +424,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// service_tier for upstream accounting, but evaluate ActualCost once more at
 	// the Standard tier using the same channel, peak, and long-context policy.
 	var customerCostDetails *CustomerCostDetails
-	if groupBillsOpenAIFastAtStandard(apiKey, billingAccount, serviceTier) {
+	customerResult, freeFast, freeUltrafast := openAICustomerTierResult(apiKey, billingAccount, result, serviceTier)
+	if freeFast || freeUltrafast {
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
 			ctx,
-			result,
+			customerResult,
 			apiKey,
 			billingModels,
 			multiplier,
@@ -437,11 +449,22 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if standardErr == nil && cost != nil && standardCost != nil {
 			cost.ActualCost = standardCost.ActualCost
 			customerCostDetails = newFreeFastCustomerCostDetails(standardCost, multiplier*costModelBillingMultiplier(standardCost))
-			if customerCostDetails != nil && normalizeBillingServiceTier(serviceTier) == "ultrafast" {
-				customerCostDetails.FreeFast = false
-				customerCostDetails.FreeUltrafast = true
+			if customerCostDetails != nil {
+				customerCostDetails.FreeFast = freeFast
+				customerCostDetails.FreeUltrafast = freeUltrafast
 			}
 		}
+	}
+
+	if subscription == nil && result.ImageCount == 0 && result.VideoCount == 0 && result.WebSearchCalls == 0 && result.AudioUsage == nil && result.SearchCount == 0 && deepseekSettlementUsage(ctx) == nil && result.WanBaseCost == nil && result.MiniMaxH3BaseCost == nil && customerCostDetails == nil && s.resolver != nil {
+		multiplier = applyUsageDiscount(ctx, s.usageLogRepo, s.cfg, apiKey, user, account, pricingAt, cost, multiplier, func() bool {
+			for _, model := range billingModels {
+				if s.resolveOpenAIChannelPricing(ctx, model, apiKey) != nil {
+					return true
+				}
+			}
+			return len(billingModels) == 0
+		})
 	}
 
 	// Determine billing type
@@ -580,8 +603,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
-	} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
-		usageLog.RateMultiplier = imageMultiplier
+	} else if result.ImageCount > 0 {
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	} else if deepseekSettlementUsage(ctx) != nil {
 		usageLog.RateMultiplier = baseMultiplier
 	} else {
@@ -645,9 +668,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if freeTier {
 			statsBase = customerCostDetails.TotalCost * float64(1+result.HeaderTimeoutRetries)
 		}
-		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
+		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, statsBase, pricingAt,
+			tokens, customerResult.TurnUsages, statsBase, pricingAt,
 			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
 		)
 		if freeTier && usageLog.AccountStatsCost == nil {
@@ -794,8 +817,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			if candidate == "" {
 				continue
 			}
-			cost, err := s.calculateOpenAIRecordUsageTokenCost(
+			cost, err := s.calculateOpenAIRecordUsageTokenCostForResult(
 				ctx,
+				result,
 				apiKey,
 				candidate,
 				multiplier,
@@ -813,6 +837,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			}
 			lastErr = err
 		}
+	}
+	if result != nil && result.ImageCount > 0 {
+		applyIndependentImageTokenRate(apiKey, tokenCost, multiplier, imageMultiplier)
 	}
 	// Search surcharge is additive. Never let a zero/default search cost mask a
 	// real token-pricing failure for requests that attempted token billing.
@@ -888,6 +915,191 @@ func isUsagePricingUnavailableError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no pricing available") || strings.Contains(msg, "pricing not found")
+}
+
+func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
+	ctx context.Context,
+	result *OpenAIForwardResult,
+	apiKey *APIKey,
+	billingModel string,
+	multiplier float64,
+	pricingAt time.Time,
+	tokens UsageTokens,
+	serviceTier string,
+	reasoningEffort string,
+	longContextBillingGate *bool,
+	modelLongContextExempt bool,
+) (*CostBreakdown, error) {
+	if result == nil || len(result.TurnUsages) == 0 {
+		return s.calculateOpenAIRecordUsageTokenCost(
+			ctx,
+			apiKey,
+			billingModel,
+			multiplier,
+			pricingAt,
+			tokens,
+			serviceTier,
+			reasoningEffort,
+			longContextBillingGate,
+			modelLongContextExempt,
+		)
+	}
+	var combined CostBreakdown
+	for i, turnUsage := range result.TurnUsages {
+		turnTokens := turnUsage.billingUsageTokens()
+		turnTier := resolveTurnBillingServiceTier(turnUsage, serviceTier)
+		turnCost, err := s.calculateOpenAIRecordUsageTokenCost(
+			ctx,
+			apiKey,
+			billingModel,
+			multiplier,
+			pricingAt,
+			turnTokens,
+			turnTier,
+			reasoningEffort,
+			longContextBillingGate,
+			modelLongContextExempt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 && turnCost.BillingMode != "" && turnCost.BillingMode != string(BillingModeToken) {
+			var bestTokens UsageTokens
+			bestTier := serviceTier
+			if result.anthropicCompactionTop != nil {
+				bestTokens = *result.anthropicCompactionTop
+			} else {
+				bestTokens, bestTier = maxContextTurnUsageTokensAndTier(result.TurnUsages, tokens, serviceTier)
+			}
+			return s.calculateOpenAIRecordUsageTokenCost(
+				ctx,
+				apiKey,
+				billingModel,
+				multiplier,
+				pricingAt,
+				bestTokens,
+				bestTier,
+				reasoningEffort,
+				longContextBillingGate,
+				modelLongContextExempt,
+			)
+		}
+		if i == 0 {
+			combined.BillingMode = turnCost.BillingMode
+		}
+		if turnCost.customerCacheCosts != nil {
+			if combined.customerCacheCosts == nil {
+				combined.customerCacheCosts = make([]CustomerCacheCostDetail, 0, len(turnCost.customerCacheCosts))
+			}
+			combined.customerCacheCosts = append(combined.customerCacheCosts, turnCost.customerCacheCosts...)
+		}
+		combined.InputCost += turnCost.InputCost
+		combined.ImageInputCost += turnCost.ImageInputCost
+		combined.OutputCost += turnCost.OutputCost
+		combined.ImageOutputCost += turnCost.ImageOutputCost
+		combined.CacheCreationCost += turnCost.CacheCreationCost
+		combined.CacheReadCost += turnCost.CacheReadCost
+		combined.TotalCost += turnCost.TotalCost
+		combined.ActualCost += turnCost.ActualCost
+		if turnCost.LongContextBillingApplied {
+			combined.LongContextBillingApplied = true
+		}
+	}
+	return &combined, nil
+}
+
+func resolveOpenAITurnUsageServiceTiers(account *Account, result *OpenAIForwardResult) (ServiceTierBillingResolution, bool) {
+	if result == nil {
+		return ServiceTierBillingResolution{}, false
+	}
+	var lastTurnRes ServiceTierBillingResolution
+	hasExplicitTurnTier := false
+	for i := range result.TurnUsages {
+		tu := &result.TurnUsages[i]
+		if tu.HasBillingServiceTier {
+			if tu.HasTurnServiceTier || tu.RequestedServiceTier != "" || tu.ObservedServiceTier != "" || tu.BillingServiceTier != "" {
+				lastTurnRes = ServiceTierBillingResolution{Billing: tu.BillingServiceTier}
+				hasExplicitTurnTier = true
+			}
+			continue
+		}
+		if tu.HasTurnServiceTier || tu.RequestedServiceTier != "" || tu.ObservedServiceTier != "" {
+			res := ResolveOpenAIServiceTierBilling(account, tu.RequestedServiceTier, tu.ObservedServiceTier)
+			tu.BillingServiceTier = res.Billing
+			tu.HasBillingServiceTier = true
+			if lastTurnRes.Downgraded && !res.Downgraded {
+				lastTurnRes = ServiceTierBillingResolution{
+					Requested:  lastTurnRes.Requested,
+					Observed:   lastTurnRes.Observed,
+					Billing:    res.Billing,
+					Downgraded: true,
+				}
+			} else {
+				lastTurnRes = res
+			}
+			hasExplicitTurnTier = true
+			continue
+		}
+		res := ResolveOpenAIServiceTierBilling(account, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
+		tu.BillingServiceTier = res.Billing
+		tu.HasBillingServiceTier = true
+	}
+	return lastTurnRes, hasExplicitTurnTier
+}
+
+// Fast and UltraFast have independent free-tier switches. Reprice only the
+// eligible turns and leave the original upstream tier metadata intact.
+func openAICustomerTierResult(apiKey *APIKey, account *Account, result *OpenAIForwardResult, serviceTier string) (customer *OpenAIForwardResult, fast, ultrafast bool) {
+	customer = result
+	if result == nil || len(result.TurnUsages) == 0 {
+		if groupBillsOpenAIFastAtStandard(apiKey, account, serviceTier) {
+			ultrafast = normalizeBillingServiceTier(serviceTier) == "ultrafast"
+			fast = !ultrafast
+		}
+		return
+	}
+	for i, turn := range result.TurnUsages {
+		tier := resolveTurnBillingServiceTier(turn, serviceTier)
+		if !groupBillsOpenAIFastAtStandard(apiKey, account, tier) {
+			continue
+		}
+		if customer == result {
+			quote := *result
+			quote.TurnUsages = append([]OpenAIUsage(nil), result.TurnUsages...)
+			customer = &quote
+		}
+		customer.TurnUsages[i].HasBillingServiceTier = true
+		customer.TurnUsages[i].BillingServiceTier = ""
+		if normalizeBillingServiceTier(tier) == "ultrafast" {
+			ultrafast = true
+		} else {
+			fast = true
+		}
+	}
+	return
+}
+
+func resolveTurnBillingServiceTier(turn OpenAIUsage, fallback string) string {
+	if turn.HasBillingServiceTier {
+		return turn.BillingServiceTier
+	}
+	return fallback
+}
+
+func maxContextTurnUsageTokensAndTier(turnUsages []OpenAIUsage, fallback UsageTokens, defaultTier string) (UsageTokens, string) {
+	best := fallback
+	bestTier := defaultTier
+	bestContext := -1
+	for _, u := range turnUsages {
+		t := u.billingUsageTokens()
+		ctxTokens := longContextBillableInputTokens(t)
+		if ctxTokens > bestContext {
+			bestContext = ctxTokens
+			best = t
+			bestTier = resolveTurnBillingServiceTier(u, defaultTier)
+		}
+	}
+	return best, bestTier
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
@@ -1126,7 +1338,7 @@ func groupMediaPricingLooksIncomplete(group *Group) bool {
 		group.WebSearchPricePerCall != nil {
 		return false
 	}
-	return group.ImagePrice1K == nil && group.ImagePrice2K == nil && group.ImagePrice4K == nil &&
+	return group.ImagePrice1K == nil && group.ImagePrice2K == nil && group.ImagePrice4K == nil && group.ImagePrice8K == nil &&
 		group.VideoPrice480P == nil && group.VideoPrice720P == nil && group.VideoPrice1080P == nil
 }
 

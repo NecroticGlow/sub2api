@@ -42,6 +42,23 @@ export default {
 
     // Proxies Management
     proxies: {
+      nativeIpv6: {
+        title: 'IPv6 出口',
+        notConfigured: '尚未配置 IPv6 地址段',
+        ready: '已就绪 {count}',
+        pending: '待恢复 {count}',
+        unavailable: 'IPv6 未就绪',
+        autoAssign: 'IPv6 自动分配',
+        allocate: '分配 IPv6',
+        allocated: '已分配 {address}',
+        saved: 'IPv6 设置已保存',
+        loadFailed: '读取 IPv6 状态失败，请重试',
+        saveFailed: '保存 IPv6 设置失败',
+        allocateFailed: '分配 IPv6 失败，请重试',
+        hint: '开启后，新账号没选代理时会分到一个独立的 IPv6 地址。',
+        staticPool: '{platform} 的 OAuth 账号没选代理时，优先用静态代理池。',
+        locked: '这是服务器分配的本机地址，只能改名称和状态。要换地址，请重新分配。'
+      },
       managementSections: '代理管理分类',
       proxyList: '静态代理 / IP 代理池',
       subscriptions: '订阅',
@@ -402,9 +419,12 @@ export default {
       },
       statusLabels: {
         draft: '草稿',
+        scheduled: '待生效',
+        expired: '已过期',
         active: '展示中',
         archived: '已归档'
       },
+      headerBadge: '滚动中',
       notifyModeLabels: {
         silent: '静默',
         popup: '弹窗'
@@ -414,6 +434,8 @@ export default {
         content: '内容（支持 Markdown）',
         status: '状态',
         notifyMode: '通知方式',
+        showInHeader: '顶部滚动展示',
+        showInHeaderHint: '在页面顶部展示标题和首行摘要，仅对符合展示条件的用户可见。',
         notifyModeHint: '弹窗模式会自动弹出通知给用户',
         startsAt: '开始时间',
         endsAt: '结束时间',

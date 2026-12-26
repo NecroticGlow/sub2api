@@ -76,6 +76,7 @@ type AccountHandler struct {
 	openAIGatewayService    *service.OpenAIGatewayService
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
+	antiDistillation        *service.AccountAntiDistillationService
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
@@ -141,6 +142,7 @@ func NewAccountHandler(
 
 // CreateAccountRequest represents create account request
 type CreateAccountRequest struct {
+	StreamOnly              bool           `json:"stream_only"`
 	ProviderID              int64          `json:"provider_id"`
 	ProviderKeyID           string         `json:"provider_key_id"`
 	UpstreamChannelID       int64          `json:"upstream_channel_id"`
@@ -169,6 +171,7 @@ type CreateAccountRequest struct {
 // UpdateAccountRequest represents update account request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateAccountRequest struct {
+	StreamOnly         *bool                           `json:"stream_only"`
 	UpstreamGroupGuard *service.UpstreamGroupSyncGuard `json:"upstream_group_guard"`
 
 	Platform            string         `json:"platform"`
@@ -1216,6 +1219,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 			ctx = service.WithInitialUpstreamChannel(ctx, req.UpstreamChannelID)
 		}
 		account, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
+			StreamOnly: &req.StreamOnly,
 			Name:                   req.Name,
 			Notes:                  req.Notes,
 			Platform:               req.Platform,
@@ -1363,6 +1367,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
+		StreamOnly: req.StreamOnly,
 		UpstreamGroupGuard:     req.UpstreamGroupGuard,
 		Platform:               req.Platform,
 		Name:                   req.Name,
@@ -1642,6 +1647,28 @@ func (h *AccountHandler) StateProbe(c *gin.Context) {
 		}
 	}
 	result, err := h.accountTestService.ProbeOpenAICodexState(c.Request.Context(), accountID, req.ModelID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// PersistentProbe tests the selected model's reasoning capability; no scheduling action follows.
+func (h *AccountHandler) PersistentProbe(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	var req struct {
+		ModelID string `json:"model_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ModelID) == "" || len(req.ModelID) > 256 {
+		response.BadRequest(c, "A non-empty model_id (up to 256 bytes) is required")
+		return
+	}
+	result, err := h.accountTestService.ProbePersistent(c.Request.Context(), id, req.ModelID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -3360,9 +3387,37 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		return
 	}
 
-	// TypeSafe accounts serve only the native System One model.
+	// TypeSafe accounts serve the native System One protocol. An explicit
+	// model_mapping exposes its public keys; an empty mapping exposes the
+	// configured extra.allowed_models list (public == outbound there), and
+	// without a valid list keeps the backward-compatible jev-latest default.
 	if account.IsTypeSafe() {
-		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+		mapping := account.GetModelMapping()
+		if len(mapping) == 0 {
+			allowed := account.GetConfiguredAllowedModels()
+			if len(allowed) > 0 {
+				ids := append([]string(nil), allowed...)
+				sort.Strings(ids)
+				models := make([]claude.Model, 0, len(ids))
+				for _, id := range ids {
+					models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+				}
+				response.Success(c, models)
+				return
+			}
+			response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+			return
+		}
+		requestedModels := make([]string, 0, len(mapping))
+		for requestedModel := range mapping {
+			requestedModels = append(requestedModels, requestedModel)
+		}
+		sort.Strings(requestedModels)
+		models := make([]claude.Model, 0, len(requestedModels))
+		for _, requestedModel := range requestedModels {
+			models = append(models, claude.Model{ID: requestedModel, Type: "model", DisplayName: requestedModel})
+		}
+		response.Success(c, models)
 		return
 	}
 

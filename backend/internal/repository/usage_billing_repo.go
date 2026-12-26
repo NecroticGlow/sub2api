@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -46,7 +47,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 // ApplyUsage settles a gateway request through the upstream deduplication tables.
 // The canonical usage row is committed with the debit or its durable intent so receipts
 // and retries observe the same amount, including after a lost response.
-func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
+func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (_ *service.UsageBillingRecovery, err error) {
 	if cmd == nil || usage == nil || r == nil || r.db == nil {
 		return nil, service.ErrUsageBillingRequestConflict
 	}
@@ -54,6 +55,20 @@ func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.Us
 	if cmd.RequestID == "" || cmd.RequestID != usage.RequestID || cmd.APIKeyID != usage.APIKeyID ||
 		cmd.AccountID != usage.AccountID || cmd.UserID != usage.UserID {
 		return nil, service.ErrUsageBillingRequestConflict
+	}
+	if cmd.TeamID == nil && cmd.FundingLeaseID != "" {
+		// Run after releasing the SQL permit. Keep the original failure visible,
+		// but give the existing recovery worker the exact command to replay.
+		defer func() {
+			if err == nil || errors.Is(err, service.ErrUsageBillingRequestConflict) {
+				return
+			}
+			retry, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if _, stageErr := r.stageUsageBilling(retry, cmd, usage, true); stageErr != nil {
+				err = errors.Join(err, stageErr)
+			}
+		}()
 	}
 	release, err := r.admission.acquireSQL(ctx, r.db.Stats().MaxOpenConnections)
 	if err != nil {
@@ -487,7 +502,8 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1 +
-            (SELECT COALESCE(sum(amount_usd),0) FROM billing_balance_pending WHERE user_id=$2)
+            (SELECT COALESCE(sum(amount_usd),0) FROM billing_balance_pending WHERE user_id=$2) +
+            (SELECT COALESCE(sum(reserved_amount),0) FROM personal_transfer_leases WHERE user_id=$2)
 		RETURNING balance, frozen_balance
 	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {
@@ -657,7 +673,7 @@ const usageBillingAPIKeyQuotaUpdate = `
 				ELSE status
 			END,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL`
+		WHERE id = $2 AND (deleted_at IS NULL OR key LIKE 'app:%' OR key LIKE 'sk-app.%')`
 
 func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
 	var exhausted bool
@@ -677,10 +693,10 @@ func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKe
 	res, err := tx.ExecContext(ctx, `
 		UPDATE api_keys SET
 			usage_5h = CASE WHEN window_5h_start IS NOT NULL AND window_5h_start + INTERVAL '5 hours' <= NOW() THEN $1 ELSE usage_5h + $1 END,
-			usage_1d = CASE WHEN window_1d_start IS NOT NULL AND window_1d_start + INTERVAL '24 hours' <= NOW() THEN $1 ELSE usage_1d + $1 END,
+			usage_1d = CASE WHEN window_1d_start IS NULL OR window_1d_start < `+apiKeyDaySQL+` THEN $1 ELSE usage_1d + $1 END,
 			usage_7d = CASE WHEN window_7d_start IS NOT NULL AND window_7d_start + INTERVAL '7 days' <= NOW() THEN $1 ELSE usage_7d + $1 END,
 			window_5h_start = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= NOW() THEN NOW() ELSE window_5h_start END,
-			window_1d_start = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= NOW() THEN date_trunc('day', NOW()) ELSE window_1d_start END,
+			window_1d_start = GREATEST(window_1d_start, `+apiKeyDaySQL+`),
 			window_7d_start = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= NOW() THEN date_trunc('day', NOW()) ELSE window_7d_start END,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL

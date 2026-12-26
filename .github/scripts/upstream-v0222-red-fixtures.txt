@@ -104,6 +104,7 @@ backend/internal/service/openai_compat_model_test.go
 backend/internal/service/openai_fast_policy_test.go
 backend/internal/service/openai_fast_policy_ws_test.go
 backend/internal/service/openai_first_output_timeout_test.go
+backend/internal/service/openai_follow_inbound_test.go
 backend/internal/service/openai_gateway_chat_fallback_observation_test.go
 backend/internal/service/openai_gateway_cn_fixes_test.go
 backend/internal/service/openai_gateway_compat_stream_account_side_effects_test.go
@@ -435,3 +436,16 @@ backend/internal/handler/ops_error_logger_test.go
 backend/internal/handler/auth_qq_error_test.go
 backend/internal/handler/auth_qq_oauth_test.go
 backend/internal/handler/admin/setting_handler_qq_test.go
+
+# Native IPv6 tests require the new source dialer, service and migration.
+backend/internal/config/native_ipv6_test.go
+backend/internal/handler/admin/native_ipv6_test.go
+backend/internal/pkg/nativeipv6/native_ipv6_test.go
+backend/internal/pkg/proxyurl/native_ipv6_test.go
+backend/internal/pkg/proxyutil/native_ipv6_test.go
+backend/internal/pkg/upstreamroute/native_ipv6_test.go
+backend/internal/repository/native_ipv6_integration_test.go
+backend/internal/repository/native_ipv6_test.go
+backend/internal/server/middleware/native_ipv6_test.go
+backend/internal/server/routes/native_ipv6_test.go
+backend/internal/service/native_ipv6_test.go

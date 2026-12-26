@@ -513,6 +513,7 @@ func updatedAccountRows(id int64, extra string) *sqlmock.Rows {
 		dbaccount.FieldStatus:                 service.StatusActive,
 		dbaccount.FieldAutoPauseOnExpired:     false,
 		dbaccount.FieldSchedulable:            true,
+		dbaccount.FieldStreamOnly: false,
 		dbaccount.FieldQuotaDimension:         service.QuotaDimensionGlobal,
 	}
 	row := make([]driver.Value, len(dbaccount.Columns))

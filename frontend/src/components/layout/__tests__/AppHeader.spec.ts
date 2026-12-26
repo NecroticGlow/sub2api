@@ -6,6 +6,10 @@ import en from '@/i18n/locales/en/common'
 import zh from '@/i18n/locales/zh/common'
 import AppHeader from '../AppHeader.vue'
 
+const summary = ref<{ yesterday_site_rank?: {day:string;rank:number}; usage_discount_ranks?: unknown[] } | null>(null)
+const refreshSummary = vi.fn()
+vi.mock('@/composables/useCustomerSummary', () => ({ useCustomerSummary: () => ({ stats: summary, refresh: refreshSummary }) }))
+
 const copyToClipboard = vi.fn().mockResolvedValue(true)
 const authStore = reactive({
   user: {
@@ -63,6 +67,8 @@ function mountHeader(locale = 'zh') {
 describe('AppHeader user ID', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    summary.value = null
+    authStore.isSimpleMode = false
     authStore.user = {
       id: 42,
       username: 'Example',
@@ -83,12 +89,50 @@ describe('AppHeader user ID', () => {
     expect(button.attributes('type')).toBe('button')
     expect(button.attributes('title')).toBe('复制用户 ID：42')
     expect(button.text()).toContain('用户 ID: 42')
-    const badge = wrapper.findComponent({ name: 'NewFeatureBadge' })
-    expect(badge.exists()).toBe(role === 'admin')
-    if (role === 'admin') {
-      expect(badge.props('noticeId')).toBe('user-id-copy-initial-announcement')
-      expect(badge.props('userId')).toBe(42)
+    const badges = wrapper.findAllComponents({ name: 'NewFeatureBadge' })
+    for (const noticeId of ['user-id-copy-initial-announcement', 'public-transit-v1']) {
+      const matches = badges.filter((badge) => badge.props('noticeId') === noticeId)
+      expect(matches).toHaveLength(role === 'admin' ? 1 : 0)
+      if (role === 'admin') {
+        expect(matches[0].props('userId')).toBe(42)
+      }
     }
+  })
+
+  it('keeps the personal balance and primes the rank once without a sidebar or menu request', async () => {
+    authStore.user!.balance = 12.5
+    const wrapper = mountHeader()
+    expect(wrapper.get('[data-testid="header-balance"]').text()).toContain('12.50')
+    expect(refreshSummary).toHaveBeenCalledTimes(1)
+    await wrapper.get('button[aria-label="用户菜单"]').trigger('click')
+    expect(refreshSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['admin', 'simple'])('does not load customer usage in %s mode', mode => {
+    authStore.user!.role = mode === 'admin' ? 'admin' : 'user'
+    authStore.isSimpleMode = mode === 'simple'
+    mountHeader()
+    expect(refreshSummary).not.toHaveBeenCalled()
+  })
+
+  it('shows only a current personal site rank below API keys, never a group rank or cost', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-13T17:00:00Z'))
+      const wrapper = mountHeader()
+      await wrapper.get('button[aria-label="用户菜单"]').trigger('click')
+      const selector = '[data-testid="yesterday-site-rank"]'
+      summary.value = { usage_discount_ranks: [{ rank: 1 }] }
+      await flushPromises()
+      expect(wrapper.find(selector).exists()).toBe(false)
+      summary.value = { yesterday_site_rank: { day: '2026-12-13', rank: 7 } }
+      await flushPromises()
+      expect(wrapper.get(selector).text()).toBe('昨日消费：全站第 7 名')
+      expect(wrapper.get(selector).element.previousElementSibling?.getAttribute('to')).toBe('/keys')
+      summary.value = { yesterday_site_rank: { day: '2026-12-12', rank: 3 } }
+      await flushPromises()
+      expect(wrapper.find(selector).exists()).toBe(false)
+    } finally { vi.useRealTimers() }
   })
 
   it('copies only the ID and leaves the menu open', async () => {

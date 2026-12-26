@@ -38,6 +38,9 @@ export default {
     featureSearch: {
       title: 'Find a feature',
       placeholder: 'Search features or keywords…',
+      settingsPlaceholder: 'Search features, setting names or descriptions…',
+      indexUnavailable: 'Could not load setting names and descriptions. Menus and settings sections are still searchable.',
+      fieldHidden: 'This setting is hidden. Check the related switch or mode first.',
       resultCount: '{count} available features',
       noResults: 'No matching features. Try another name or keyword.',
       hint: '↑ ↓ Select · Enter Open · Esc Close'
@@ -76,6 +79,7 @@ export default {
     more: 'More',
     close: 'Close',
     toggleMenu: 'Toggle menu',
+    yesterdaySiteRank: 'Yesterday’s spend: site rank #{rank}',
     userMenu: 'User menu',
     userId: 'User ID',
     copyUserId: 'Copy user ID: {id}',
@@ -190,19 +194,14 @@ export default {
 
   // Navigation
   nav: {
+    customerWorkspace: 'Workspace',
     customerSummary: {
-      knownDayBoundary: 'Calendar day · {timezone} {offset}',
-      title: 'Account summary',
       balance: 'Balance',
       today: 'Used today',
-      usage: 'Usage',
-      dayBoundary: 'Calendar day in server statistics timezone (zone not returned)',
-      updated: 'Summary updated {time}',
-      notLoaded: 'Summary not loaded',
-      refresh: 'Refresh spending summary',
-      stale: 'Showing the last successful snapshot; refresh pending.',
+      outstanding: '(Outstanding: {amount})',
+      topUp: 'Top up',
+      usageButton: 'Usage',
     },
-    customerWorkspace: 'Workspace',
     customerTools: 'Connect & tools',
     customerAccount: 'Top-up & billing',
     customerSupport: 'Account & support',

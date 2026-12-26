@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -594,6 +595,80 @@ func TestHandleFailoverError_CacheBilling(t *testing.T) {
 		err2 := newTestFailoverErr(502, false, false)
 		fs.HandleFailoverError(context.Background(), mock, 200, "openai", maxSameAccountRetries, err2)
 		require.True(t, fs.ForceCacheBilling, "ForceCacheBilling 一旦设置不应被重置")
+	})
+}
+
+// ---------------------------------------------------------------------------
+// ForceCacheBillingFor — 最终服务账号与粘性绑定账号 (#9298)
+// ---------------------------------------------------------------------------
+
+func TestFailoverState_ForceCacheBillingFor(t *testing.T) {
+	const boundID, otherID = int64(100), int64(200)
+
+	t.Run("切换后回到原绑定账号时不强制缓存计费", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		// 绑定 A 时先调度到 B，B 返回 429 → 切换回 A。
+		err := newTestFailoverErr(http.StatusTooManyRequests, false, false)
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, otherID, "anthropic", maxSameAccountRetries, err))
+
+		require.True(t, fs.ForceCacheBilling)
+		require.False(t, fs.ForceCacheBillingFor(boundID), "原绑定账号的上游 usage 已反映真实缓存命中")
+	})
+
+	t.Run("原绑定账号失败后由其他账号完成时仍强制缓存计费", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		err := newTestFailoverErr(500, false, false)
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, boundID, "anthropic", maxSameAccountRetries, err))
+
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("显式标记在回到原绑定账号时同样不强制", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		err := newTestFailoverErr(503, false, true)
+		fs.HandleFailoverError(context.Background(), mock, otherID, service.PlatformAntigravity, maxSameAccountRetries, err)
+
+		require.False(t, fs.ForceCacheBillingFor(boundID))
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("无绑定会话时保持原行为", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, false)
+		fs.SetBoundAccountID(boundID) // hasBoundSession=false 时忽略
+
+		err := newTestFailoverErr(500, false, true)
+		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
+
+		require.True(t, fs.ForceCacheBillingFor(boundID))
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("未记录绑定账号ID时保持原行为", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+
+		err := newTestFailoverErr(500, false, false)
+		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
+
+		require.True(t, fs.ForceCacheBillingFor(boundID))
+	})
+
+	t.Run("未触发强制缓存计费时任何账号都不强制", func(t *testing.T) {
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		require.False(t, fs.ForceCacheBillingFor(boundID))
+		require.False(t, fs.ForceCacheBillingFor(otherID))
 	})
 }
 
@@ -1226,5 +1301,25 @@ func TestWSSameAccountRetryRetainsBoundedRequestScopedCapacityRetry(t *testing.T
 			StatusCode: http.StatusTooManyRequests, RetryableOnSameAccount: true, SameAccountRetryDeadline: time.Now().Add(time.Minute),
 		}
 		require.True(t, wsSameAccountRetryAllowed(account, rateLimit, 0))
+	})
+}
+
+func TestAnthropicPrechargeExclusionSurvives503Backoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fs := NewFailoverState(3, false)
+		scheduler := &mockTempUnscheduler{}
+		precharge := &service.UpstreamFailoverError{
+			StatusCode: http.StatusForbidden, Reason: service.AnthropicPrechargeRejectedReason,
+			NextAccountAction: service.NextAccountRetry,
+		}
+		ctx := context.Background()
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(ctx, scheduler, 1, service.PlatformAnthropic, 3, precharge))
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(ctx, scheduler, 2, service.PlatformAnthropic, 0, newTestFailoverErr(503, false, false)))
+		require.Equal(t, FailoverContinue, fs.HandleSelectionExhausted(ctx))
+		require.Contains(t, fs.FailedAccountIDs, int64(1))
+		require.NotContains(t, fs.FailedAccountIDs, int64(2))
+		require.Zero(t, fs.ProfitVetoCount())
+		require.Empty(t, scheduler.calls)
+		require.Equal(t, FailoverExhausted, fs.HandleSelectionExhausted(ctx))
 	})
 }

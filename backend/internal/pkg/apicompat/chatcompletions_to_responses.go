@@ -1,8 +1,10 @@
 package apicompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -22,18 +24,22 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 }
 
 // ChatCompletionsToResponsesWithMinOutputTokens converts a Chat Completions
-// request using the supplied max_output_tokens floor.
+// request using the supplied max_output_tokens floor. Pass zero for a bridge
+// with no minimum output limit.
 func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
 	return chatCompletionsToResponses(req, minOutputTokens, false)
 }
 
-// ChatCompletionsToResponsesForAnthropic preserves Anthropic cache extensions
-// in the intermediate representation. Never send its result to an OpenAI endpoint.
-func ChatCompletionsToResponsesForAnthropic(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
-	return chatCompletionsToResponses(req, minOutputTokens, true)
+// ChatCompletionsToResponsesForAnthropic preserves Anthropic cache extensions,
+// positive token limits and stop sequences in the intermediate request for
+// Anthropic Messages. Never send its result to an OpenAI endpoint: it skips
+// the Responses max_output_tokens floor and carries stop, which the Responses
+// API does not accept.
+func ChatCompletionsToResponsesForAnthropic(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
+	return chatCompletionsToResponses(req, 0, true)
 }
 
-func chatCompletionsToResponses(req *ChatCompletionsRequest, minOutputTokens int, anthropicCache bool) (*ResponsesRequest, error) {
+func chatCompletionsToResponses(req *ChatCompletionsRequest, minOutputTokens int, anthropicBridge bool) (*ResponsesRequest, error) {
 	// Use one effective effort without changing the caller's field provenance.
 	// Legacy Responses ingress still distinguishes native reasoning from the
 	// flat Chat alias when deciding which top-level fields to replace.
@@ -41,7 +47,7 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, minOutputTokens int
 	if err := openai.ValidateGPT61ReasoningEffort(req.Model, effort); err != nil {
 		return nil, err
 	}
-	input, err := convertChatMessagesToResponsesInput(req.Messages, anthropicCache)
+	input, err := convertChatMessagesToResponsesInput(req.Messages, anthropicBridge)
 	if err != nil {
 		return nil, err
 	}
@@ -104,9 +110,15 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, minOutputTokens int
 		out.Text.Format = format
 	}
 
+	// The Responses API has no stop parameter. Only the Anthropic bridge keeps
+	// the Chat value, for stop_sequences.
+	if anthropicBridge {
+		out.Stop = normalizedRawJSON(req.Stop)
+	}
+
 	// tools[] and legacy functions[] → ResponsesTool[]
 	if len(req.Tools) > 0 || len(req.Functions) > 0 {
-		out.Tools = convertChatToolsToResponses(req.Tools, req.Functions, anthropicCache)
+		out.Tools = convertChatToolsToResponses(req.Tools, req.Functions, anthropicBridge)
 	}
 	if hasChatWebSearchOptions(req.WebSearchOptions) && !hasResponsesWebSearchTool(out.Tools) {
 		out.Tools = append(out.Tools, ResponsesTool{Type: "web_search"})
@@ -494,6 +506,21 @@ func marshalChatInputContent(content chatMessageContent, anthropicCache bool) (j
 	if content.Text != nil {
 		return json.Marshal(*content.Text)
 	}
+	for _, part := range content.Parts {
+		if part.Type != "input_audio" {
+			continue
+		}
+		if anthropicCache {
+			return nil, fmt.Errorf("input_audio requires native Responses")
+		}
+		a := part.InputAudio
+		if a == nil || (a.Format != "wav" && a.Format != "mp3") || a.Data == "" {
+			return nil, fmt.Errorf("input_audio requires base64 data and wav or mp3 format")
+		}
+		if n, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(a.Data))); err != nil || n == 0 {
+			return nil, fmt.Errorf("invalid input_audio base64 data")
+		}
+	}
 	parts := convertChatContentPartsToResponsesWithCacheControl(content.Parts, anthropicCache)
 	if len(parts) == 0 {
 		// A nil slice marshals to JSON null, which the upstream Responses API
@@ -516,6 +543,14 @@ func convertChatContentPartsToResponsesWithCacheControl(parts []ChatContentPart,
 					Type:                  "input_text",
 					Text:                  p.Text,
 				})
+			}
+		case "input_audio":
+			if a := p.InputAudio; a != nil {
+				mime := "audio/wav"
+				if a.Format == "mp3" {
+					mime = "audio/mpeg"
+				}
+				responseParts = append(responseParts, ResponsesContentPart{Type: "input_audio", AudioURL: "data:" + mime + ";base64," + a.Data, PromptCacheBreakpoint: p.PromptCacheBreakpoint})
 			}
 		case "image_url":
 			if p.ImageURL != nil && p.ImageURL.URL != "" && !isEmptyBase64DataURI(p.ImageURL.URL) {

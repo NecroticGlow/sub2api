@@ -1,11 +1,18 @@
 <template>
   <AppLayout>
     <div class="quality-workspace">
-      <SmartOpsNav />
-      <div class="workspace-heading">
-        <div><p class="workspace-eyebrow">{{ t('qualityOps.workspaceLabel') }}</p><h2>{{ t('qualityOps.workspaceTitle') }}</h2><p class="workspace-subtitle">{{ t('qualityOps.workspaceHint') }}</p></div>
-        <div class="heading-actions"><span class="updated-label" aria-live="polite">{{ store.updatedAt ? t('qualityOps.updatedAt', { time: clock(store.updatedAt) }) : t('qualityOps.loading') }}</span><button class="btn btn-secondary" :disabled="refreshing" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': refreshing }" />{{ t('qualityOps.refresh') }}</button><button class="btn btn-primary" data-testid="quality-create-rule" @click="newPlan"><Icon name="plus" size="sm" />{{ t('qualityOps.create') }}</button></div>
-      </div>
+      <UpstreamPools :user-id="auth.user?.id" />
+      <SmartOpsPageHeader :title="t('qualityOps.title')" :description="t('qualityOps.workspaceHint')">
+        <template #actions>
+          <span class="updated-label" aria-live="polite">{{ store.updatedAt ? t('qualityOps.updatedAt', { time: clock(store.updatedAt) }) : t('qualityOps.loading') }}</span>
+          <button class="btn inline-flex items-center gap-2 btn-secondary" :disabled="refreshing" @click="load">
+            <Icon name="refresh" size="sm" :class="{ 'animate-spin': refreshing }" />{{ t('qualityOps.refresh') }}
+          </button>
+          <button class="btn inline-flex items-center gap-2 btn-primary" data-testid="quality-create-rule" @click="newPlan">
+            <Icon name="plus" size="sm" />{{ t('qualityOps.create') }}
+          </button>
+        </template>
+      </SmartOpsPageHeader>
       <div v-if="error || notice" class="workspace-message" :class="error ? 'message-error' : 'message-success'" :role="error ? 'alert' : 'status'">{{ error || notice }}<button :aria-label="t('qualityOps.dismiss')" @click="error = ''; notice = ''"><Icon name="x" size="sm" /></button></div>
       <div class="workspace-summary">
         <div class="summary-cell"><span class="summary-icon"><Icon name="users" size="md" /></span><div><span>{{ t('qualityOps.rulesTotal') }}</span><strong>{{ store.rulesLoaded ? plans.length : '—' }}</strong></div></div>
@@ -71,6 +78,33 @@
           <footer class="operations-footer"><span>{{ t('qualityOps.showingLoaded', { shown: filteredOperations.length, loaded: operations.length }) }}</span><button v-if="store.cursor" :disabled="store.moreLoading || store.operationsLoading" @click="moreOperations">{{ store.moreLoading ? t('qualityOps.loading') : t('qualityOps.loadMore') }}<Icon name="arrowDown" size="xs" /></button><span v-else>{{ t('qualityOps.loadedEnd') }}</span></footer>
         </section>
       </div>
+      <section class="workspace-panel strict-patrol-panel" aria-labelledby="strict-patrol-heading">
+        <header class="panel-heading"><div><h3 id="strict-patrol-heading">{{ t('qualityOps.strictPatrol.title') }}<NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.strictQualityPatrol" :user-id="auth.user?.id" /></h3><p>{{ t('qualityOps.strictPatrol.hint') }}</p></div><button class="btn btn-primary" :disabled="strictPatrolSaving || !strictPatrol" data-testid="strict-patrol-save" @click="saveStrictPatrol">{{ strictPatrolSaving ? t('qualityOps.submitting') : t('qualityOps.strictPatrol.save') }}</button></header>
+        <div v-if="strictPatrolError" class="panel-error" role="alert">{{ strictPatrolError }}<button @click="loadStrictPatrol">{{ t('qualityOps.retry') }}</button></div>
+        <div v-if="strictPatrol" class="strict-patrol-body">
+          <label class="strict-patrol-enabled"><input v-model="strictPatrol.enabled" type="checkbox" data-testid="strict-patrol-enabled" />{{ t('qualityOps.strictPatrol.enabled') }}</label>
+          <fieldset class="strict-patrol-groups">
+            <legend>{{ t('qualityOps.strictPatrol.groups') }}</legend>
+            <p>{{ t('qualityOps.strictPatrol.groupsHint') }}</p>
+            <div class="strict-patrol-group-list">
+              <label v-for="group in groups" :key="group.id"><input v-model="strictPatrol.group_ids" type="checkbox" :value="group.id" />{{ group.name }}<span>#{{ group.id }}</span></label>
+              <p v-if="!groups.length">{{ t('qualityOps.strictPatrol.noGroups') }}</p>
+            </div>
+          </fieldset>
+          <div class="strict-patrol-grid">
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.model') }}</span><input v-model.trim="strictPatrol.model_id" class="input" data-testid="strict-patrol-model" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.effort') }}</span><select v-model="strictPatrol.reasoning_effort" class="input"><option v-for="effort in ['minimal', 'low', 'medium', 'high', 'xhigh']" :key="effort">{{ effort }}</option></select></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.parallelCount') }}</span><input v-model.number="strictPatrol.parallel_count" type="number" min="1" max="64" class="input" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.minCorrect') }}</span><input v-model.number="strictPatrol.min_correct" type="number" min="1" max="1000" class="input" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.minReasoningTokens') }}</span><input v-model.number="strictPatrol.min_reasoning_tokens" type="number" min="0" class="input" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.confirmRounds') }}</span><input v-model.number="strictPatrol.confirm_rounds" type="number" min="1" max="10" class="input" data-testid="strict-patrol-confirm-rounds" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.cron') }}</span><input v-model.trim="strictPatrol.cron_expression" class="input" /></label>
+            <label class="block space-y-1"><span>{{ t('qualityOps.strictPatrol.maxResults') }}</span><input v-model.number="strictPatrol.max_results" type="number" min="1" max="200" class="input" /></label>
+          </div>
+          <p class="strict-patrol-note">{{ t('qualityOps.strictPatrol.confirmRoundsHint') }}</p>
+          <p class="strict-patrol-note">{{ t('qualityOps.strictPatrol.actionNote') }}</p>
+        </div>
+      </section>
     </div>
 
     <!-- Existing rule editor moves into a focused drawer instead of shifting both lists. -->
@@ -295,6 +329,7 @@
 </template>
 
 <script setup lang="ts">
+import UpstreamPools from '@/components/admin/operations/UpstreamPools.vue'
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
@@ -304,13 +339,13 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import QualityAccountSelector from '@/components/admin/operations/QualityAccountSelector.vue'
-import SmartOpsNav from '@/components/admin/operations/SmartOpsNav.vue'
+import SmartOpsPageHeader from '@/components/admin/operations/SmartOpsPageHeader.vue'
 import Icon from '@/components/icons/Icon.vue'
 import QualityBPSSettings from '@/components/admin/operations/QualityBPSSettings.vue'
 import QualityBPSRestoreOptions from '@/components/admin/operations/QualityBPSRestoreOptions.vue'
 import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
-import { updateQualityPreset, createQualityPreset, createQualityTemplate, deleteQualityTemplate, runQualityPlan, updateQualityTemplate, type QualityOperation, type QualityRuleAccountFilter, type QualityRuleTemplate } from '@/api/admin/accountQuality'
+import { updateQualityPreset, createQualityPreset, createQualityTemplate, deleteQualityTemplate, runQualityPlan, updateQualityTemplate, getStrictQualityPatrol, updateStrictQualityPatrol, type QualityOperation, type QualityRuleAccountFilter, type QualityRuleTemplate, type StrictQualityPatrolConfig } from '@/api/admin/accountQuality'
 import scheduledTests from '@/api/admin/scheduledTests'
 import * as accountsAPI from '@/api/admin/accounts'
 import * as groupsAPI from '@/api/admin/groups'
@@ -697,6 +732,23 @@ const formSnapshot = () => JSON.stringify([form.value, removeModelsInput.value, 
   editingTemplate.value ? [accountGroup.value, accountType.value, search.value, accountStatuses.value] : null])
 function message(e: unknown) { const err = e as { response?: { data?: { message?: string; error?: string } }; message?: string }; return err.response?.data?.message || err.response?.data?.error || err.message || t('qualityOps.error') }
 async function load() { await store.refresh() }
+const strictPatrol = ref<StrictQualityPatrolConfig | null>(null)
+const strictPatrolSaving = ref(false)
+const strictPatrolError = ref('')
+async function loadStrictPatrol() {
+  try { strictPatrol.value = await getStrictQualityPatrol(); strictPatrolError.value = '' }
+  catch (e) { strictPatrolError.value = message(e) }
+}
+async function saveStrictPatrol() {
+  if (!strictPatrol.value || strictPatrolSaving.value) return
+  strictPatrolSaving.value = true
+  try {
+    strictPatrol.value = await updateStrictQualityPatrol(strictPatrol.value)
+    error.value = ''; notice.value = t('qualityOps.strictPatrol.saved')
+    void store.refreshRules()
+  } catch (e) { error.value = message(e) }
+  finally { strictPatrolSaving.value = false }
+}
 async function refreshOperations() { await store.refreshOperations() }
 async function moreOperations() { await store.refreshOperations(true) }
 async function searchAccounts(page = 1) {
@@ -1276,21 +1328,16 @@ onMounted(() => {
   const planId = Number(operationsRoute?.query.plan_id)
   if (Number.isSafeInteger(planId) && planId > 0) store.selectedPlanId = planId
   void load()
+  void loadStrictPatrol()
+  if (!groups.value.length) void store.refreshGroups()
   poll = setInterval(() => { if (document.visibilityState === 'visible' && !refreshing.value && !deleting.value) { void store.refreshRules(); void store.refreshOperations() } }, 30_000)
 })
 onBeforeUnmount(() => { alive = false; accountSelectionRequest++; detailRequest++; answerRequest++; accountRequest++; judgeModelsRequest++; if (poll) clearInterval(poll); loadedAnswers.clear() })
 </script>
 
 <style scoped>
-.quality-workspace { height: calc(100dvh - 8rem - 1px); min-height: 34rem; @apply flex w-full min-w-0 flex-col gap-4 text-gray-900 dark:text-gray-100; }
-.quality-workspace > :not(.workspace-columns) { flex-shrink: 0; }
-.quality-workspace > nav { margin-bottom: 0; max-width: 100%; }
-.workspace-heading { @apply flex flex-wrap items-center justify-between gap-4; }
-.workspace-eyebrow { @apply mb-1 text-[11px] font-semibold tracking-widest text-primary-600 dark:text-primary-400; }
-.workspace-heading h2 { @apply text-2xl font-semibold tracking-tight; }
-.workspace-subtitle { @apply mt-1.5 text-sm text-gray-500 dark:text-gray-400; }
-.heading-actions { @apply flex flex-wrap items-center gap-2; }
-.heading-actions .btn, .detail-footer .btn { @apply inline-flex items-center gap-2; }
+.quality-workspace { @apply flex w-full min-w-0 flex-col gap-4 text-gray-900 dark:text-gray-100; }
+.detail-footer .btn { @apply inline-flex items-center gap-2; }
 .updated-label { @apply mr-2 hidden text-xs tabular-nums text-gray-400 xl:block; }
 .workspace-message { @apply flex items-center justify-between gap-4 rounded-xl border px-4 py-3 text-sm; }
 .message-error, .editor-error { @apply border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300; }
@@ -1305,7 +1352,8 @@ onBeforeUnmount(() => { alive = false; accountSelectionRequest++; detailRequest+
 .summary-cell strong { @apply mt-1 block text-2xl font-semibold tabular-nums tracking-tight; }
 .summary-cell strong small { @apply text-sm font-normal text-gray-400; }
 .summary-link { @apply ml-auto inline-flex items-center gap-1 text-xs text-primary-600; }
-.workspace-columns { display: grid; grid-template-columns: clamp(320px, 30%, 480px) minmax(0, 1fr); gap: 16px; flex: 1; min-height: 0; }
+.workspace-columns { display: grid; grid-template-columns: clamp(320px, 30%, 480px) minmax(0, 1fr); gap: 16px; }
+.rules-panel, .operations-panel { height: clamp(28rem, 70dvh, 52rem); }
 .workspace-panel { @apply flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-900; }
 .panel-heading { @apply flex shrink-0 items-center justify-between gap-3 px-5 pb-4 pt-5; }
 .panel-heading h3 { @apply flex items-center gap-2 text-base font-semibold; }
@@ -1393,6 +1441,17 @@ onBeforeUnmount(() => { alive = false; accountSelectionRequest++; detailRequest+
 .detail-button { @apply inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-1 text-xs text-gray-400 hover:text-primary-600; }
 .operations-footer { @apply flex min-h-14 shrink-0 items-center justify-between gap-3 border-t border-gray-100 px-5 text-[11px] text-gray-400 dark:border-dark-700; }
 .operations-footer button { @apply inline-flex items-center gap-1.5 text-primary-600; }
+.strict-patrol-body { @apply space-y-4 overflow-y-auto px-5 pb-5; }
+.strict-patrol-enabled { @apply flex cursor-pointer items-center gap-2 text-sm font-medium; }
+.strict-patrol-enabled input, .strict-patrol-group-list input { @apply h-4 w-4 shrink-0 cursor-pointer accent-primary-600; }
+.strict-patrol-groups { @apply space-y-2; }
+.strict-patrol-groups legend { @apply text-sm font-medium; }
+.strict-patrol-groups p, .strict-patrol-note { @apply text-xs leading-relaxed text-gray-500 dark:text-gray-400; }
+.strict-patrol-group-list { @apply grid max-h-44 grid-cols-1 gap-1 overflow-y-auto rounded-lg border border-gray-200 p-2 dark:border-dark-700 sm:grid-cols-2 lg:grid-cols-3; }
+.strict-patrol-group-list label { @apply flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-gray-50 dark:hover:bg-dark-800; }
+.strict-patrol-group-list label span { @apply text-xs text-gray-400; }
+.strict-patrol-grid { @apply grid grid-cols-2 gap-3 lg:grid-cols-4; }
+.strict-patrol-grid .input { @apply w-full; }
 .panel-error { @apply m-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300; }
 .panel-error button { @apply shrink-0 underline; }
 .panel-empty { @apply flex min-h-52 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-gray-400; }
@@ -1462,8 +1521,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 @keyframes quality-pulse { 50% { opacity: .45; } }
 @media (min-width: 1280px) and (max-height: 900px) {
   .quality-workspace { gap: 12px; }
-  .workspace-eyebrow, .workspace-subtitle { display: none; }
-  .workspace-heading h2 { font-size: 20px; }
   .summary-cell { padding-top: 10px; padding-bottom: 10px; }
   .summary-cell strong { font-size: 20px; }
   .panel-heading { padding-top: 12px; padding-bottom: 12px; }
@@ -1472,10 +1529,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .rule-model, .rule-schedule, .rule-actions { margin-top: 8px; }
 }
 @media (max-width: 1279px) {
-  .quality-workspace { height: auto; min-height: 0; }
   .workspace-columns { grid-template-columns: minmax(0, 1fr); }
   .rules-panel { height: clamp(24rem, 60dvh, 42rem); }
-  .operations-panel { height: clamp(28rem, 70dvh, 52rem); }
 }
 @media (max-width: 640px) {
   .operations-table { display: block; min-width: 0; }

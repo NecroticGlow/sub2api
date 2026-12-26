@@ -416,7 +416,7 @@ func (s *GeminiOAuthService) RefreshAccountGoogleOneTier(
 
 	// 获取 proxy URL
 	var proxyURL string
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		var proxyErr error
 		proxyURL, proxyErr = resolveInitialProxy(ctx, account, s.proxyRepo)
 		if proxyErr != nil {
@@ -698,7 +698,9 @@ func (s *GeminiOAuthService) RefreshToken(ctx context.Context, oauthType, refres
 			if backoff > 30*time.Second {
 				backoff = 30 * time.Second
 			}
-			time.Sleep(backoff)
+			if err := waitOAuthRetry(ctx, backoff); err != nil {
+				return nil, fmt.Errorf("wait before token refresh retry: %w", err)
+			}
 		}
 
 		{
@@ -771,7 +773,7 @@ func (s *GeminiOAuthService) RefreshAccountToken(ctx context.Context, account *A
 	}
 
 	var proxyURL string
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		var proxyErr error
 		proxyURL, proxyErr = resolveInitialProxy(ctx, account, s.proxyRepo)
 		if proxyErr != nil {
@@ -1042,7 +1044,9 @@ func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, pr
 			}
 			return "", tierID, errors.New("onboardUser completed but no project_id returned")
 		}
-		time.Sleep(2 * time.Second)
+		if err := waitOAuthRetry(ctx, 2*time.Second); err != nil {
+			return "", tierID, fmt.Errorf("wait before onboarding retry: %w", err)
+		}
 	}
 
 	fallback, fbErr := fetchProjectIDFromResourceManager(ctx, accessToken, proxyURL)

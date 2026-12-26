@@ -85,7 +85,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	ctx, responseTrace := requesttiming.StartResponseAttempt(ctx, account.ID, timingProxyID, route)
 	responseTerminal := ""
 	defer func() { responseTrace.FinishResponseAttempt(resultErr, responseTerminal) }()
-	responseModelObserver := &upstreamResponseModelObserver{}
+	responseModelObserver := &upstreamResponseModelObserver{search: newNativeSearchObservation(account)}
+	defer responseModelObserver.search.emit(ctx)
 
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
 	if err != nil {
@@ -994,8 +995,13 @@ readLoop:
 		// Snapshot before this event is flushed or emitted. A failure frame itself
 		// is not client output, so a before_stream rule must not see it as mid-stream.
 		wsOutputStarted := wroteDownstream
-		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+		switch eventType {
+		case "error", "response.failed":
+			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
+		case "response.incomplete":
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
 
 		// Missing output alone never permits replay. Only an explicit quota
@@ -1051,6 +1057,12 @@ readLoop:
 				// Preserve that failure boundary instead of introducing a new
 				// account failover for a request the provider already received.
 				flushBufferedStreamEvents("error_event")
+			}
+			if !wroteDownstream && len(bufferedStreamEvents) == 0 && wsHeaders.Get(openAIWSTurnStateHeader) == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 {
+				if failure := s.observeMediaEvent(ctx, c, account, mappedModel, nil, message, true); failure != nil && failure.ShouldRetryNextAccount() {
+					lease.MarkBroken()
+					return nil, failure
+				}
 			}
 			eventCtx := openAIWSForwardStreamPhaseContext(openAI429LeaseObservation(ctx, lease), wsOutputStarted, message)
 			modelUnavailable := s.handleOpenAIWSErrorEventTransientFailure(eventCtx, account, mappedModel, lease.HandshakeHeaders(), message)

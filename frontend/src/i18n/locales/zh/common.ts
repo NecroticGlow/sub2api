@@ -38,6 +38,9 @@ export default {
     featureSearch: {
       title: '功能搜索',
       placeholder: '搜索功能名称或关键词…',
+      settingsPlaceholder: '搜索功能、设置项名称或说明…',
+      indexUnavailable: '设置项索引加载失败，仍可搜索菜单和设置区块。',
+      fieldHidden: '当前配置下该设置项未显示，请先检查相关开关或模式。',
       resultCount: '{count} 个可用功能',
       noResults: '未找到匹配功能，请尝试其他名称或关键词',
       hint: '↑ ↓ 选择 · Enter 打开 · Esc 关闭'
@@ -76,6 +79,7 @@ export default {
     more: '更多',
     close: '关闭',
     toggleMenu: '切换菜单',
+    yesterdaySiteRank: '昨日消费：全站第 {rank} 名',
     userMenu: '用户菜单',
     userId: '用户 ID',
     copyUserId: '复制用户 ID：{id}',
@@ -190,19 +194,14 @@ export default {
 
   // Navigation
   nav: {
+    customerWorkspace: '工作台',
     customerSummary: {
-      knownDayBoundary: '自然日 · {timezone} {offset}',
-      title: '账户摘要',
       balance: '余额',
       today: '今日已用',
-      usage: '用量',
-      dayBoundary: '服务端统计时区自然日（具体时区未返回）',
-      updated: '摘要更新于 {time}',
-      notLoaded: '摘要尚未加载',
-      refresh: '刷新消费摘要',
-      stale: '保留上次成功结果，待刷新。',
+      outstanding: '（待付款：{amount}）',
+      topUp: '充值',
+      usageButton: '用量',
     },
-    customerWorkspace: '工作台',
     customerTools: '接入与工具',
     customerAccount: '充值与账单',
     customerSupport: '账户与支持',

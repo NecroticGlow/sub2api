@@ -74,6 +74,17 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return nil
 	}
 
+	// Anthropic Vertex service_account 账号的 /v1/messages 有专属 Vertex builder，但
+	// count_tokens 没有：继续执行会把 Google access token 当 x-api-key 发往
+	// api.anthropic.com，401 后 HandleUpstreamError 还会永久禁用账号。
+	// 与 Bedrock/Antigravity 同口径提前 404 让客户端回落本地估算；守卫必须放在
+	// validateClaude55Request 之后以保留其既有 400 invalid_request_error 契约，并带
+	// PlatformAnthropic 限定，避免提前命中 Gemini service_account 的既有拦截。
+	if account != nil && account.Platform == PlatformAnthropic && account.IsVertexServiceAccount() {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+		return nil
+	}
+
 	body := parsed.Body.Bytes()
 	replaceBody := func(next []byte) error {
 		if err := parsed.ReplaceBody(next); err != nil {
@@ -188,12 +199,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	acceptedWireBody := wireBody
 
 	// 获取代理URL（自定义 base URL 模式下，proxy 通过 buildCustomRelayURL 作为查询参数传递）
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		if !account.IsCustomBaseURLEnabled() || account.GetCustomBaseURL() == "" {
-			proxyURL = account.Proxy.URL()
-		}
-	}
+	proxyURL := account.anthropicTransportProxyURL()
 
 	// 发送请求
 	resp, err := doAccountHTTPUpstreamWithTLS(s.httpUpstream, upstreamReq, proxyURL, account, s.tlsFPProfileService.ResolveTLSProfile(account))

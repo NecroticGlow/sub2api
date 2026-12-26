@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -51,14 +52,19 @@ func SetupRouter(
 			// 获取失败时保留已有缓存，避免 frame-src 被意外清空
 			return
 		}
+		if apiKeyService != nil && apiKeyService.AppOAuth != nil {
+			origins = append(origins, apiKeyService.AppOAuth.FrameOrigins(ctx)...)
+		}
 		cachedFrameOrigins.Store(&origins)
 	}
 	refreshFrameOrigins() // 启动时初始化
+	var nextFrameRefresh atomic.Int64
 
 	if handlers != nil && handlers.Subsite != nil {
 		r.Use(middleware2.SubsiteTenant(handlers.Subsite.Service()))
 	}
 	// 应用中间件
+	r.Use(drain.TrackWebSocketSessions())
 	r.Use(middleware2.RequestLogger())
 	// 同一用户请求内，所有官方重试/切号调用共享每账号一份 429 额外重试预算。
 	r.Use(middleware2.Account429RetryScope())
@@ -68,6 +74,9 @@ func SetupRouter(
 	r.Use(middleware2.Logger())
 	r.Use(middleware2.CORS(cfg.CORS))
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {
+		if next, now := nextFrameRefresh.Load(), time.Now().Unix(); now >= next && nextFrameRefresh.CompareAndSwap(next, now+30) {
+			go refreshFrameOrigins()
+		}
 		if p := cachedFrameOrigins.Load(); p != nil {
 			return *p
 		}
@@ -153,13 +162,20 @@ func registerRoutes(
 	// 注册各模块路由
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
+	if h.PelicanShowcase != nil {
+		h.PelicanShowcase.BindGateway(r, cfg.TrustForwardedIPForAPIKeyACL())
+	}
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
 	handler.RegisterSubsiteRoutes(v1, h.Subsite, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterPublicPelicanShowcaseRoutes(v1, h, apiKeyAuth, panelRateLimiter)
+	routes.RegisterPublicTransitRoutes(r, v1, h, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
+	if apiKeyService != nil {
+		routes.RegisterAppOAuth(v1, apiKeyService.AppOAuth, h, jwtAuth, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, redisClient)
+	}
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)
 

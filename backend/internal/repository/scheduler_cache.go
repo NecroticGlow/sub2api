@@ -538,6 +538,12 @@ func (c *schedulerCache) loadSnapshotEntry(ctx context.Context, bucket service.S
 		if err != nil {
 			return nil, err
 		}
+		if _, legacy := account.Credentials["chatgpt_account_id"]; legacy {
+			account.SchedulerCodexVideoReadEligible = account.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead)
+			delete(account.Credentials, "chatgpt_account_id")
+			delete(account.Credentials, "client_id")
+			payload = ""
+		}
 		// 母本发布进缓存前由本 goroutine 完成预处理，发布后只读。
 		account.PrepareSharedSnapshot()
 		masters[i] = account
@@ -1720,7 +1726,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		metadata.ProxyID = account.ProxyID
 		if account.Proxy != nil {
 			proxy := *account.Proxy
@@ -1741,6 +1747,16 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 			}
 			metadata.Credentials["subscription_tier"] = tier
 		}
+	}
+	// Keep workspace and OAuth client identifiers out of the scheduler
+	// projection. Evaluate credential-dependent exclusions before redaction.
+	metadata.SchedulerCodexVideoReadEligible = account.IsOpenAIOAuth() &&
+		account.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead)
+	if override := account.CodexVideoReadBridgeOverride(); override != nil {
+		if metadata.Extra == nil {
+			metadata.Extra = make(map[string]any)
+		}
+		metadata.Extra[service.CodexVideoReadBridgeExtraKey] = *override
 	}
 	return metadata
 }
@@ -1835,7 +1851,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	if len(extra) == 0 {
 		return nil
 	}
-	keys := []string{
+	keys := append([]string{}, service.UpstreamPoolManagedKeys...)
+	keys = append(keys, []string{
 		service.UpstreamCostGuardStateExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		// Images candidate authorization runs before full-account hydration.
@@ -1892,6 +1909,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		"openai_azure_response_headers",
 		"openai_responses_supported",
 		"deepseek_tools_supported", "deepseek_tools_mode",
 		// 透传开关必须进投影：候选过滤(ListSchedulableAccounts)读的是本投影，
@@ -1919,6 +1937,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_excel_bps_mihomo",
 		"openai_excel_bps_models",
 		"openai_passthrough_model_filter",
+		service.CodexVideoReadBridgeExtraKey, service.CodexVideoReadBridgeLegacyExtraKey, service.CodexVideoReadAudioExtraKey,
+		service.AccountExtraOpenAIImageSizeTiers,
 		// ollama_cloud 空 mapping 的出站白名单必须进投影：候选过滤的
 		// Account.IsModelSupported 以它为白名单（无清单即 deny-all）。
 		// 裁掉它，白名单账号会在选号阶段被整体误判为 model_not_supported，
@@ -1957,7 +1977,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"grok_billing_snapshot",
 		service.GrokRateLimitHistoryExtraKey,
 		"grok_usage_snapshot",
-	}
+	}...)
 	filtered := make(map[string]any)
 	for _, key := range keys {
 		if value, ok := extra[key]; ok && (value != nil || key == "openai_excel_bps_models" || key == service.OpenAIProxyModeKey) {

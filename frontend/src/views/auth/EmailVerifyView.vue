@@ -178,8 +178,10 @@
 </template>
 
 <script setup lang="ts">
+import { retryEmailCodeAfter } from '@/composables/useEmailCodeCooldown'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { registrationRedirect } from '@/utils/embedded-url'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
@@ -584,6 +586,8 @@ async function sendCode(): Promise<void> {
 
     showResendTurnstile.value = false
   } catch (error: unknown) {
+    const remaining = retryEmailCodeAfter(error)
+    if (remaining) startCountdown(remaining)
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
 
     appStore.showError(errorMessage.value)
@@ -765,7 +769,8 @@ function handleBack(): void {
   sessionStorage.removeItem('register_data')
 
   // Go back to registration
-  router.push('/register')
+  const redirect = registrationRedirect(pendingRedirect.value)
+  router.push(redirect ? { path: '/register', query: { redirect } } : '/register')
 }
 
 function buildEmailSuffixNotAllowedMessage(): string {

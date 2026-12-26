@@ -221,6 +221,7 @@ type CreateAccountRequest struct {
 	GroupIDs               []int64        `json:"group_ids"`
 	ExpiresAt              *time.Time     `json:"expires_at"`
 	AutoPauseOnExpired     *bool          `json:"auto_pause_on_expired"`
+	StreamOnly bool `json:"stream_only"`
 }
 
 // UpdateAccountRequest 更新账号请求
@@ -237,6 +238,7 @@ type UpdateAccountRequest struct {
 	GroupIDs               *[]int64        `json:"group_ids"`
 	ExpiresAt              *time.Time      `json:"expires_at"`
 	AutoPauseOnExpired     *bool           `json:"auto_pause_on_expired"`
+	StreamOnly *bool `json:"stream_only"`
 }
 
 // AccountService 账号管理服务
@@ -300,6 +302,7 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 		Priority:               req.Priority,
 		Status:                 StatusActive,
 		ExpiresAt:              req.ExpiresAt,
+		StreamOnly: req.StreamOnly,
 	}
 	if req.AutoPauseOnExpired != nil {
 		account.AutoPauseOnExpired = *req.AutoPauseOnExpired

@@ -137,6 +137,7 @@ user-traffic-pending/
 docs/*
 !docs/clinepass-usage.md
 !docs/ops-alert-error-report.md
+!docs/api-key-group-failover.md
 !docs/claude-text-tool-guard.md
 !docs/account-platform-edit.md
 !docs/openai-totp-factor-recovery.md
@@ -144,6 +145,7 @@ docs/*
 !docs/reauth-identity-validation.md
 !docs/openai-context-limit-errors.md
 !docs/openai-agent-continuation.md
+!docs/responses-history-images.md
 !docs/encrypted-agent-owner-policy.md
 !docs/stream-timing.md
 !docs/openai-sse-delivery.md
@@ -153,6 +155,7 @@ docs/*
 !docs/security-penalties.md
 !docs/ip-risk-control.md
 !docs/docker-trusted-proxies.md
+!docs/native-ipv6-egress.md
 !docs/anonymous-api-guard.md
 !docs/registration-email-alias-block.md
 !docs/openai-ws-sse-acceleration.md
@@ -165,6 +168,7 @@ docs/*
 !docs/openai-siwc.md
 !docs/admin-api-keys.md
 !docs/mcp.md
+!docs/oauth-app-integration.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
 !docs/easypay-confirmation-recovery.md
@@ -205,6 +209,7 @@ issues/
 /plugins/
 
 !docs/codex-ticket-pinning.md
+!docs/codex-video-read.md
 
 !docs/account-auto-config.md
 
@@ -268,3 +273,5 @@ tools/local-worker/
 !docs/BINANCE_UID_PAYMENT.md
 
 !docs/gemini-upstream-protocols.md
+!docs/email-code-protection.md
+!docs/pricing/

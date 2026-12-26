@@ -26,6 +26,7 @@ export interface CcSwitchImportDeeplinkInput {
   fableModel?: string
   contextWindow?: number
   maxOutputTokens?: number
+  codexTransport?: 'http' | 'websocket'
 }
 
 /**
@@ -174,6 +175,7 @@ name = ${JSON.stringify(input.providerName)}
 base_url = ${JSON.stringify(endpoint)}
 model_catalog_url = ${JSON.stringify(buildCodexModelCatalogUrl(endpoint))}
 wire_api = "responses"
+${input.codexTransport ? `supports_websockets = ${input.codexTransport === 'websocket'}\n` : ''}http_headers = { "x-openai-actor-authorization" = "local-image-extension" }
 requires_openai_auth = false
 experimental_bearer_token = "${escapeTomlBasicString(input.apiKey)}"
 `

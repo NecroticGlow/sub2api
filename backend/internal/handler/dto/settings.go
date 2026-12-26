@@ -36,6 +36,8 @@ type SystemSettings struct {
 	OpenAICodexTicketFailClosed         bool                            `json:"openai_codex_ticket_fail_closed"`
 	OpenAICodexTicketStrategy           string                          `json:"openai_codex_ticket_strategy"`
 	RegistrationEnabled                 bool                            `json:"registration_enabled"`
+	EmailCodeProtectionRevision         string                          `json:"email_code_protection_revision"`
+	EmailCodeProtection                 service.EmailCodeProtection     `json:"email_code_protection"`
 	LoginRateLimitEnabled               bool                            `json:"login_rate_limit_enabled"`
 	RegistrationIPLimitEnabled          bool                            `json:"registration_ip_limit_enabled"`
 	PrismBrowserEnabled                 bool                            `json:"prism_browser_enabled"`
@@ -76,6 +78,7 @@ type SystemSettings struct {
 	TurnstileEnabled                       bool     `json:"turnstile_enabled"`
 	TurnstileSiteKey                       string   `json:"turnstile_site_key"`
 	TurnstileSecretKeyConfigured           bool     `json:"turnstile_secret_key_configured"`
+	TurnstileLoginExemptThreshold          float64  `json:"turnstile_login_exempt_threshold"`
 	TencentCaptchaEnabled                  bool     `json:"tencent_captcha_enabled"`
 	TencentCaptchaAppID                    string   `json:"tencent_captcha_app_id"`
 	TencentCaptchaAppSecretKeyConfigured   bool     `json:"tencent_captcha_app_secret_key_configured"`
@@ -181,6 +184,8 @@ type SystemSettings struct {
 	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
 	TableDefaultPageSize        int              `json:"table_default_page_size"`
 	TablePageSizeOptions        []int            `json:"table_page_size_options"`
+	CatfkEnabled                bool             `json:"catfk_enabled"`
+	CatfkShopURL                string           `json:"catfk_shop_url"`
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
@@ -308,6 +313,8 @@ type SystemSettings struct {
 	PaymentBalanceRechargeMultiplier float64  `json:"payment_balance_recharge_multiplier"`
 	PaymentSubscriptionUSDToCNYRate  float64  `json:"payment_subscription_usd_to_cny_rate"`
 	PaymentRechargeFeeRate           float64  `json:"payment_recharge_fee_rate"`
+	PaymentRechargeFeeWaiverMin      float64  `json:"payment_recharge_fee_waiver_min"`
+	PaymentUSDTRechargeFeeWaiverMin  float64  `json:"payment_usdt_recharge_fee_waiver_min"`
 	// 充值赠送阶梯与活动文案
 	PaymentRechargeBonusTiers  []RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   string              `json:"payment_recharge_bonus_mode"`
@@ -353,10 +360,13 @@ type SystemSettings struct {
 	GrokDefaultBaseURLMode               string `json:"grok_default_base_url_mode"`
 	GrokVideoSourceURLEnabled            bool   `json:"grok_video_source_url_enabled"`
 	OpenAI409OmitEncryptedHistoryEnabled bool   `json:"openai_409_omit_encrypted_history_enabled"`
+	OpenAISameUserContinuationEnabled    bool   `json:"openai_same_user_continuation_enabled"`
 	OpenAI400OmitEncryptedHistoryEnabled bool   `json:"openai_400_omit_encrypted_history_enabled"`
 
 	// Available Channels feature switch (user-facing aggregate view)
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
+	PublicTransitEnabled     bool `json:"public_transit_enabled"`
+	PublicTransitPageEnabled bool `json:"public_transit_page_enabled"`
 
 	// Pelican showcase (user-facing gallery of scheduled Pelican HTML results)
 	PelicanShowcaseEnabled bool                          `json:"pelican_showcase_enabled"`
@@ -367,14 +377,17 @@ type SystemSettings struct {
 	SubscriptionEnabled              bool `json:"subscription_enabled"`
 	APIKeyMultiGroupEnabled          bool `json:"api_key_multi_group_enabled"`
 	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
+	APIKeyGroupFailoverEnabled       bool `json:"api_key_group_failover_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool                               `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool                               `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string                             `json:"model_plaza_description"`
-	ModelPlazaUSDToCNYRate  float64                            `json:"model_plaza_usd_to_cny_rate"`
-	ModelPlazaCurrency      service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
-	PluginManagementEnabled bool                               `json:"plugin_management_enabled"`
+	ModelPlazaEnabled            bool                               `json:"model_plaza_enabled"`
+	ModelPlazaMode               string                             `json:"model_plaza_mode"`
+	ModelPlazaRequireAuth        bool                               `json:"model_plaza_require_auth"`
+	ModelPlazaPerformanceEnabled bool                               `json:"model_plaza_performance_enabled"`
+	ModelPlazaDescription        string                             `json:"model_plaza_description"`
+	ModelPlazaUSDToCNYRate       float64                            `json:"model_plaza_usd_to_cny_rate"`
+	ModelPlazaCurrency           service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
+	PluginManagementEnabled      bool                               `json:"plugin_management_enabled"`
 
 	// Support tickets ("网站工单") switch + form config
 	SupportTicketEnabled bool                        `json:"support_ticket_enabled"`
@@ -477,6 +490,7 @@ type PublicSettings struct {
 	PurchaseSubscriptionURL             string                   `json:"purchase_subscription_url"`
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
+	CatfkEnabled                        bool                     `json:"catfk_enabled"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
 	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`
@@ -520,12 +534,15 @@ type PublicSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 	PelicanShowcaseEnabled   bool `json:"pelican_showcase_enabled"`
 
-	SubscriptionEnabled     bool `json:"subscription_enabled"`
-	APIKeyMultiGroupEnabled bool `json:"api_key_multi_group_enabled"`
+	SubscriptionEnabled      bool `json:"subscription_enabled"`
+	APIKeyMultiGroupEnabled  bool `json:"api_key_multi_group_enabled"`
+	PublicTransitEnabled     bool `json:"public_transit_enabled"`
+	PublicTransitPageEnabled bool `json:"public_transit_page_enabled"`
 
-	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
+	ModelPlazaMode          string `json:"model_plaza_mode"`
+	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
+	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
 
 	SupportTicketEnabled bool `json:"support_ticket_enabled"`
 	LotteryEnabled       bool `json:"lottery_enabled"`
@@ -602,6 +619,8 @@ type RectifierSettings struct {
 
 // BetaPolicyRule Beta 策略规则 DTO
 type BetaPolicyRule struct {
+	AllowAccountIDs      []int64  `json:"allow_account_ids,omitempty"`
+	AllowGroupIDs        []int64  `json:"allow_group_ids,omitempty"`
 	BetaToken            string   `json:"beta_token"`
 	Action               string   `json:"action"`
 	Scope                string   `json:"scope"`

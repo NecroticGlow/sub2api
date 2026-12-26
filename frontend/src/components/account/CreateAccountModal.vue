@@ -85,16 +85,24 @@
         ></textarea>
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <label class="input-label">{{ t('admin.accounts.streamOnly') }}</label>
+          <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountAntiDistillation" :user-id="authStore.user?.id" />
+          <p class="input-hint">{{ t('admin.accounts.streamOnlyHint') }}</p>
+        </div>
+        <Toggle data-testid="create-stream-only" :aria-label="t('admin.accounts.streamOnly')" v-model="form.stream_only" />
+      </div>
 
       <!-- Platform Selection - Segmented Control Style -->
-      <div>
+      <div class="account-platform-picker">
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
         <div class="mt-2 flex flex-wrap rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-tour="account-form-platform">
           <button
             type="button"
             @click="form.platform = 'anthropic'"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'anthropic'
                 ? 'bg-white text-orange-600 shadow-sm dark:bg-dark-600 dark:text-orange-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -107,7 +115,7 @@
             type="button"
             @click="form.platform = 'openai'"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'openai'
                 ? 'bg-white text-green-600 shadow-sm dark:bg-dark-600 dark:text-green-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -132,7 +140,7 @@
             type="button"
             @click="form.platform = 'gemini'"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'gemini'
                 ? 'bg-white text-blue-600 shadow-sm dark:bg-dark-600 dark:text-blue-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -157,7 +165,7 @@
             type="button"
             @click="form.platform = 'antigravity'"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'antigravity'
                 ? 'bg-white text-purple-600 shadow-sm dark:bg-dark-600 dark:text-purple-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -170,7 +178,7 @@
             type="button"
             @click="form.platform = 'grok'"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'grok'
                 ? 'bg-white text-zinc-900 shadow-sm dark:bg-dark-600 dark:text-zinc-100'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -183,7 +191,7 @@
             type="button"
             @click="selectTypeSafePlatform()"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7.5rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 sm:px-4 text-sm font-medium transition-all',
               form.platform === 'typesafe'
                 ? 'bg-white text-sky-700 shadow-sm dark:bg-dark-600 dark:text-sky-300'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -199,7 +207,7 @@
             type="button"
             @click="selectCNPlatform('kimi')"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'kimi'
                 ? 'bg-white text-pink-600 shadow-sm dark:bg-dark-600 dark:text-pink-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -212,7 +220,7 @@
             type="button"
             @click="selectCNPlatform('zhipu')"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'zhipu'
                 ? 'bg-white text-indigo-600 shadow-sm dark:bg-dark-600 dark:text-indigo-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -225,7 +233,7 @@
             type="button"
             @click="selectCNPlatform('deepseek')"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'deepseek'
                 ? 'bg-white text-teal-600 shadow-sm dark:bg-dark-600 dark:text-teal-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -238,7 +246,7 @@
             type="button"
             @click="selectCNPlatform('minimax')"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'minimax'
                 ? 'bg-white text-rose-600 shadow-sm dark:bg-dark-600 dark:text-rose-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -256,7 +264,7 @@
             data-testid="platform-button-opencode_go"
             @click="selectOpenCodeGoPlatform()"
             :class="[
-              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-[1_0_auto] items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'opencode_go'
                 ? 'bg-white text-amber-700 shadow-sm dark:bg-dark-600 dark:text-amber-300'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -265,8 +273,8 @@
             <PlatformIcon platform="opencode_go" size="sm" />
             OpenCode
           </button>
-          <div class="flex items-center gap-1 whitespace-nowrap">
-            <button type="button" class="rounded-md px-3 py-2.5 text-sm font-medium" data-testid="platform-button-gateway"
+          <div class="flex min-w-max flex-[1_0_auto] items-center justify-center gap-1 whitespace-nowrap">
+            <button type="button" class="min-w-[7rem] shrink-0 rounded-md px-3 py-2.5 text-sm font-medium" data-testid="platform-button-gateway"
               :aria-pressed="form.platform === 'gateway'" :class="{ 'bg-white text-primary-600 shadow-sm dark:bg-dark-600': form.platform === 'gateway' }"
               @click="form.platform = 'gateway'">Sub2API / New API</button>
             <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.crossPlatformGatewayAccounts" :user-id="authStore.user?.id" />
@@ -279,7 +287,7 @@
             :data-testid="`platform-button-${spec.id}`"
             @click="selectGenericMultiProtocolPlatform(spec.id)"
             :class="[
-              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-[1_0_auto] items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === spec.id
                 ? spec.id === 'mistral'
                   ? 'bg-white text-orange-600 shadow-sm dark:bg-dark-600 dark:text-orange-400'
@@ -294,7 +302,7 @@
             type="button"
             @click="selectOllamaCloudPlatform()"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-[1_0_auto] items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'ollama_cloud'
                 ? 'bg-white text-stone-700 shadow-sm dark:bg-dark-600 dark:text-stone-300'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -306,6 +314,11 @@
         </div>
       </div>
 
+      <div v-if="form.platform === 'gateway' && authStore.isAdmin && !props.mediaKind" class="rounded-lg border border-primary-200 p-3 text-sm dark:border-primary-800">
+        <button type="button" class="btn btn-secondary" data-testid="open-upstream-pool" @click="openUpstreamPool">{{ t('upstreamPools.switchToPool') }}</button>
+        <UpstreamPoolNotice :user-id="authStore.user?.id" />
+        <p class="mt-2 text-gray-500">{{ t('upstreamPools.switchHint') }}</p>
+      </div>
       <GatewayAccountFields v-if="form.platform === 'gateway'" v-model:kind="gatewayKind" v-model:base-url="gatewayBaseUrl"
         v-model:api-key="gatewayApiKey" v-model:probe="upstreamBillingAutoProbeEnabled" />
       <GatewayModelSettings v-if="form.platform === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
@@ -998,7 +1011,7 @@
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1721.75 8.25z"
+                  d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z"
                 />
               </svg>
             </div>
@@ -3434,9 +3447,10 @@
         </div>
         <OpenAIProxySettings v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
           v-model:mode="openaiProxyMode" v-model:single-proxy-id="form.proxy_id" v-model:proxy-ids="openaiProxyIds"
-          :proxies="proxies" :loading="proxiesLoading" :load-error="proxiesLoadError"
+          :proxies="proxyOptions" :native-ipv6="nativeIpv6" :auto-assign-ipv6="autoAssignIpv6"
+          :loading="proxiesLoading" :load-error="proxiesLoadError"
           :user-id="authStore.user?.id" @retry="emit('retry-proxies')" />
-        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxies" />
+        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxyOptions" :native-ipv6="nativeIpv6" :auto-assign-ipv6="autoAssignIpv6" />
         <p v-if="isOpenAITwoFA && openaiProxyMode === 'request'" class="input-hint" role="alert" data-testid="openai-proxy-two-fa-hint">
           {{ t('admin.accounts.openai.proxyTwoFAFirstImport') }}
         </p>
@@ -4055,6 +4069,15 @@
         </div>
       </div>
 
+      <CodexVideoReadSettings
+        v-if="showVideoSettings"
+        :user-id="authStore.user?.id"
+        :api-key="form.type === 'apikey'"
+        v-model:mode="videoMode"
+        v-model:audio="videoAudio"
+        scope="create"
+      />
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
@@ -4150,16 +4173,20 @@
         v-if="form.platform === 'openai' && accountCategory === 'apikey'"
         class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.responsesMode') }}</label>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="input-label mb-0">{{ t('admin.accounts.openai.responsesMode') }}</span>
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.openaiFollowInbound" :user-id="authStore.user?.id" />
+            </div>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.responsesModeDesc') }}
             </p>
           </div>
-          <div class="w-56">
+          <div class="w-full sm:w-64 sm:shrink-0">
             <Select
               v-model="openAIResponsesMode"
+              :aria-label="t('admin.accounts.openai.responsesMode')"
               :options="openAIResponsesModeOptions"
               :disabled="!openAITextGenerationCapabilityEnabled"
               data-testid="openai-responses-mode-select"
@@ -4173,6 +4200,10 @@
         >
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </p>
+        <p v-if="openAIResponsesMode === 'follow_inbound'" class="text-xs text-gray-600 dark:text-gray-300">
+          {{ t('admin.accounts.openai.responsesFollowInboundHint') }}
+        </p>
+        <OpenAIAzureResponseHeaders v-model="openAIAzureHeaders" :user-id="authStore.user?.id" />
         <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -4365,7 +4396,7 @@
         <button
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || nativeIpv6?.allocating"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -4733,10 +4764,14 @@ import { readChannelBindings, bindChannelAccounts } from '@/api/admin/upstreamCh
 import type { CodexSessionImportRequest as UpstreamImportRequest, OpenAICodexPATCreateRequest as UpstreamPATRequest } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
+import CodexVideoReadSettings from '@/components/account/CodexVideoReadSettings.vue'
+import { type VideoAudioMode, videoAudioSetting, type VideoReadMode, writeVideoReadMode } from '@/utils/codexVideoRead'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import MatureProviderImport, { type ProviderSelection } from './MatureProviderImport.vue'
 import GatewayAccountFields from './GatewayAccountFields.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import OpenAIAzureResponseHeaders from './OpenAIAzureResponseHeaders.vue'
+import UpstreamPoolNotice from './UpstreamPoolNotice.vue'
 import OpenAIProxySettings from '@/components/account/OpenAIProxySettings.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
@@ -4744,6 +4779,8 @@ import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButto
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import { useAccountProxies } from '@/composables/useAccountProxies'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
@@ -4930,10 +4967,14 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   'retry-proxies': []
+  'start-pool': [seed: { kind: 'sub2api' | 'new_api'; name: string; url: string; key: string; concurrency: number; groups: number[]; models: string[] }]
   created: []
 }>()
 
 const appStore = useAppStore()
+const { proxyOptions, nativeIpv6, ensureStatus } = useAccountProxies(props)
+const preparingOAuthProxy = ref(false)
+const oauthProxyError = ref('')
 const gatewayKind = ref<'sub2api' | 'new_api'>('sub2api')
 const gatewayBaseUrl = ref('')
 const gatewayApiKey = ref('')
@@ -4967,6 +5008,7 @@ const currentSessionId = computed(() => {
 })
 
 const currentOAuthLoading = computed(() => {
+  if (preparingOAuthProxy.value) return true
   if (form.platform === 'openai') return openaiOAuth.loading.value
   if (form.platform === 'gemini') return geminiOAuth.loading.value
   if (form.platform === 'antigravity') return antigravityOAuth.loading.value
@@ -4975,6 +5017,7 @@ const currentOAuthLoading = computed(() => {
 })
 
 const currentOAuthError = computed(() => {
+  if (oauthProxyError.value) return oauthProxyError.value
   if (form.platform === 'openai') return openaiOAuth.error.value
   if (form.platform === 'gemini') return geminiOAuth.error.value
   if (form.platform === 'antigravity') return antigravityOAuth.error.value
@@ -5021,7 +5064,7 @@ const openaiProxyFingerprint = (proxy: Proxy) => JSON.stringify([
 ])
 const resolveOpenAIMaintenanceProxyId = () => {
   if (openaiProxyMode.value !== 'request') return form.proxy_id
-  return openaiProxyIds.value.find(id => props.proxies.some(proxy => proxy.id === id && proxy.status === 'active' &&
+  return openaiProxyIds.value.find(id => props.proxies.some(proxy => proxy.id === id && proxy.protocol !== 'ipv6' && proxy.status === 'active' &&
     (!proxy.expires_at || Date.parse(proxy.expires_at) > Date.now()))) ?? null
 }
 function validateOpenAIRequestProxies(): boolean {
@@ -5476,6 +5519,7 @@ const ignoreDefaultTierDowngrade = computed<boolean>(() =>
 const openAILongContextBillingTouched = ref(false)
 const openAIResponseTierBillingEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
+const openAIAzureHeaders = ref(false)
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
@@ -5491,6 +5535,11 @@ const codexQuotaOverdraftEnabled = ref(true)
 type CodexFingerprintMode = 'off' | 'account_device' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('account_device')
 const codexRequestCompressionEnabled = ref(false)
+const videoMode = ref<VideoReadMode>('inherit')
+const videoAudio = ref<VideoAudioMode>('frames')
+const showVideoSettings = computed(() => form.platform === 'openai' && (
+  form.type === 'apikey' || (form.type === 'oauth' && !isOpenAIBPSOAuth.value && !openaiPassthroughEnabled.value)
+))
 const codexFingerprintModeOptions = computed(() => [
   { value: 'account_device' as CodexFingerprintMode, label: t('admin.accounts.openai.codexFingerprintAccountDevice') },
   { value: 'off' as CodexFingerprintMode, label: t('admin.accounts.openai.codexFingerprintOff') },
@@ -5590,10 +5639,14 @@ const openAICompactModeOptions = computed(() => [
 ])
 const openAIResponsesModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.responsesModeAuto') },
+  { value: 'follow_inbound', label: t('admin.accounts.openai.responsesModeFollowInbound') },
   { value: 'force_responses', label: t('admin.accounts.openai.responsesModeForceResponses') },
   { value: 'force_chat_completions', label: t('admin.accounts.openai.responsesModeForceChatCompletions') }
 ])
 const openAITextEndpointCapabilityLabel = computed(() => {
+  if (openAIResponsesMode.value === 'follow_inbound') {
+    return t('admin.accounts.openai.responsesModeFollowInbound')
+  }
   if (openAIResponsesMode.value === 'force_responses') {
     return t('admin.accounts.openai.capabilityResponses')
   }
@@ -5847,7 +5900,18 @@ const form = reactive({
   priority: 1,
   rate_multiplier: 1,
   group_ids: [] as number[],
+  stream_only: false,
   expires_at: null as number | null
+})
+
+const usesRequestProxies = computed(() => form.platform === 'openai' && form.type === 'oauth' && openaiProxyMode.value === 'request')
+const autoAssignIpv6 = computed(() => {
+  const status = nativeIpv6.value?.status
+  return !!status?.configured && status.auto_assign && form.type !== 'gateway' && !usesRequestProxies.value &&
+    !(form.type === 'oauth' && status.static_pool_platform === form.platform)
+})
+watch(autoAssignIpv6, enabled => {
+  if (!enabled && form.proxy_id === 0) form.proxy_id = null
 })
 
 // Helper to check if current type needs OAuth flow
@@ -5891,6 +5955,7 @@ const expiresAtInput = computed({
 })
 
 const canExchangeCode = computed(() => {
+  if (preparingOAuthProxy.value || oauthProxyError.value) return false
   const authCode = oauthFlowRef.value?.authCode || ''
   if (form.platform === 'openai') {
     return authCode.trim() && openaiOAuth.sessionId.value && !openaiOAuth.loading.value
@@ -6062,6 +6127,8 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      videoMode.value = 'inherit'
+      videoAudio.value = 'frames'
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -6076,6 +6143,7 @@ watch(
     // 避免上一平台的配置行被提交到新平台账号
     headerOverrideEnabled.value = false
     headerOverrideRows.value = []
+    openAIAzureHeaders.value = false
     openAIImagesUrlToB64JsonEnabled.value = false
     grokOAuthCustomBaseUrlEnabled.value = false
     grokOAuthBaseUrl.value = ''
@@ -6097,6 +6165,11 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      videoMode.value = category === 'apikey' && platform === 'openai' ? 'disabled' : 'inherit'
+      videoAudio.value = 'frames'
+    } else if (platform === 'openai') {
+      videoMode.value = 'inherit'
+      videoAudio.value = 'frames'
     }
     if (platform !== 'openai' || category !== 'apikey') {
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -6468,6 +6541,8 @@ async function runChannelCreation<T>(kind: string, payload: unknown, operation: 
  return result
 }
 function createAccountWithUpstream(payload: CreateAccountRequest) {
+ payload = { ...payload, stream_only: form.stream_only }
+ if (autoAssignIpv6.value && payload.proxy_id === null) delete payload.proxy_id
  if (providerImportMode.value && payload.type === 'apikey' && providerSelection.value) {
    const credentials = { ...payload.credentials }
    delete credentials.api_key
@@ -6542,7 +6617,8 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       })
       return
     }
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError(error.response?.data?.message || error.response?.data?.detail ||
+      (nativeIpv6.value?.status?.configured && error.message) || t('admin.accounts.failedToCreate'))
   } finally {
     submitting.value = false
   }
@@ -6565,6 +6641,7 @@ const resetForm = () => {
   autoBPS.reset()
   twoFABusy.value = false
   form.name = ''
+  form.stream_only = false
   openAIRequestTimezone.value = 'Asia/Singapore'
   extraImageModels.value = ''
   extraImageModelPrefixes.value = ''
@@ -6645,6 +6722,7 @@ const resetForm = () => {
   openAIResponseTierBillingEnabled.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   openAICompactMode.value = 'auto'
+  openAIAzureHeaders.value = false
   openAIResponsesMode.value = 'auto'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
@@ -6655,6 +6733,8 @@ const resetForm = () => {
   codexFingerprintMode.value = 'account_device'
   codexQuotaOverdraftEnabled.value = true
   codexRequestCompressionEnabled.value = false
+  videoMode.value = 'inherit'
+  videoAudio.value = 'frames'
   anthropicPassthroughEnabled.value = false
   anthropicStripClaudeCodeIdentityEnabled.value = false
   cacheTtlBillingFromRequestEnabled.value = false
@@ -6710,6 +6790,13 @@ const resetForm = () => {
   antigravityMixedChannelConfirmed.value = false
   upstreamModelsPreviewed.value = false
   clearMixedChannelDialog()
+}
+
+function openUpstreamPool() {
+  emit('start-pool', {
+    kind: gatewayKind.value, name: form.name.trim(), url: gatewayBaseUrl.value.trim(),
+    key: gatewayApiKey.value.trim(), concurrency: form.concurrency, groups: [...form.group_ids], models: [...allowedModels.value]
+  })
 }
 
 const handleClose = () => {
@@ -6810,6 +6897,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.codex_request_compression
   }
+  if (showVideoSettings.value) {
+    if (form.type === 'apikey' && videoMode.value === 'disabled') writeVideoReadMode(extra, 'inherit')
+    else writeVideoReadMode(extra, videoMode.value)
+    if (videoAudio.value !== 'frames') extra.codex_video_read_audio = videoAudioSetting(videoAudio.value)
+  }
   // OAuth defaults to one device per account; explicit off must also survive saving.
   if (accountCategory.value === 'oauth-based') {
     extra.codex_fingerprint_mode = codexFingerprintMode.value
@@ -6833,6 +6925,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.openai_responses_mode
   }
+  if (accountCategory.value === 'apikey' && openAIAzureHeaders.value) {
+    extra.openai_azure_response_headers = true
+  } else {
+    delete extra.openai_azure_response_headers
+  }
   if (accountCategory.value === 'apikey' && openAIImagesUrlToB64JsonEnabled.value) {
     extra.images_url_to_b64_json = true
   } else {
@@ -6851,6 +6948,9 @@ const buildOpenAICodexImportExtra = (supportsProxyGroup = true): Record<string, 
     delete extra.openai_long_context_billing_enabled
   }
   if (!supportsProxyGroup) {
+    // PAT and Agent Identity imports share the first step with direct OAuth.
+    delete extra.codex_video_read_bridge
+    delete extra.codex_video_read_audio
     delete extra.openai_proxy_mode
     delete extra.openai_proxy_ids
   }
@@ -6997,6 +7097,7 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (nativeIpv6.value?.allocating) return
   if (form.platform === 'gateway') {
     await createAccountAndFinish('gateway', 'gateway', {
       upstream_kind: gatewayKind.value,
@@ -7342,20 +7443,55 @@ const goBackToBasicInfo = () => {
   oauthFlowRef.value?.reset()
 }
 
+// A late allocation may remain in the proxy list, but must never start a login
+// after the administrator went back or reopened the dialog.
+let oauthAttempt = 0
+watch([() => props.show, step], () => {
+  oauthAttempt++
+  preparingOAuthProxy.value = false
+  oauthProxyError.value = ''
+})
+
 const handleGenerateUrl = async () => {
+  if (currentOAuthLoading.value || !validateOpenAIRequestProxies()) return
+  if (nativeIpv6.value && form.proxy_id === null && !usesRequestProxies.value) {
+    const attempt = ++oauthAttempt
+    preparingOAuthProxy.value = true
+    oauthProxyError.value = ''
+    try {
+      await ensureStatus()
+      if (attempt !== oauthAttempt || !nativeIpv6.value) return
+      const status = nativeIpv6.value.status
+      if (!status) throw new Error(t('admin.proxies.nativeIpv6.loadFailed'))
+      if (autoAssignIpv6.value) {
+        if (!status.available) throw new Error(status.error || t('admin.proxies.nativeIpv6.unavailable'))
+        const id = await nativeIpv6.value.allocate()
+        if (id === null || attempt !== oauthAttempt) return
+        form.proxy_id = id
+      }
+    } catch (error) {
+      if (attempt === oauthAttempt) {
+        oauthProxyError.value = extractApiErrorMessage(error, t('admin.proxies.nativeIpv6.allocateFailed'))
+        appStore.showError(oauthProxyError.value)
+      }
+      return
+    } finally {
+      if (attempt === oauthAttempt) preparingOAuthProxy.value = false
+    }
+  }
   if (form.platform === 'openai') {
-    if (!validateOpenAIRequestProxies()) return
     const mode = openaiProxyMode.value
-    const fingerprints = new Map(props.proxies.map(proxy => [proxy.id, openaiProxyFingerprint(proxy)]))
+    const singleProxyId = form.proxy_id
+    const fingerprints = new Map(proxyOptions.value.map(proxy => [proxy.id, openaiProxyFingerprint(proxy)]))
     openaiAuthorizationProxy.value = null
     const generated = await openaiOAuth.generateAuthUrl(
-      mode === 'request' ? undefined : form.proxy_id,
+      mode === 'request' ? undefined : singleProxyId,
       undefined,
       isOpenAIBPSOAuth.value ? 'excel' : 'codex',
       mode === 'request' ? { mode, ids: [...openaiProxyIds.value] } : undefined,
     )
     if (generated) {
-      const proxyId = mode === 'request' ? openaiOAuth.authorizationProxyId.value : form.proxy_id
+      const proxyId = mode === 'request' ? openaiOAuth.authorizationProxyId.value : singleProxyId
       openaiAuthorizationProxy.value = {
         sessionId: openaiOAuth.sessionId.value, mode, proxyId,
         fingerprint: proxyId === null ? null : fingerprints.get(proxyId) ?? null,
@@ -7855,7 +7991,8 @@ const handleOpenAIExchange = async (authCode: string) => {
     emit('created')
     handleClose()
   } catch (error: any) {
-    oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+    oauthClient.error.value = error.response?.data?.detail ||
+      (nativeIpv6.value?.status?.configured && error.message) || t('admin.accounts.oauth.authFailed')
     appStore.showError(oauthClient.error.value)
   } finally {
     oauthClient.loading.value = false

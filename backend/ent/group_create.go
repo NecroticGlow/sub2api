@@ -112,6 +112,34 @@ func (_c *GroupCreate) SetNillableRateMultiplier(v *float64) *GroupCreate {
 	return _c
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (_c *GroupCreate) SetSubsiteDistributable(v bool) *GroupCreate {
+	_c.mutation.SetSubsiteDistributable(v)
+	return _c
+}
+
+// SetNillableSubsiteDistributable sets the "subsite_distributable" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteDistributable(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteDistributable(*v)
+	}
+	return _c
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (_c *GroupCreate) SetSubsiteMinRateMultiplier(v float64) *GroupCreate {
+	_c.mutation.SetSubsiteMinRateMultiplier(v)
+	return _c
+}
+
+// SetNillableSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteMinRateMultiplier(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteMinRateMultiplier(*v)
+	}
+	return _c
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_c *GroupCreate) SetPeakRateEnabled(v bool) *GroupCreate {
 	_c.mutation.SetPeakRateEnabled(v)
@@ -402,6 +430,20 @@ func (_c *GroupCreate) SetImagePrice4k(v float64) *GroupCreate {
 func (_c *GroupCreate) SetNillableImagePrice4k(v *float64) *GroupCreate {
 	if v != nil {
 		_c.SetImagePrice4k(*v)
+	}
+	return _c
+}
+
+// SetImagePrice8k sets the "image_price_8k" field.
+func (_c *GroupCreate) SetImagePrice8k(v float64) *GroupCreate {
+	_c.mutation.SetImagePrice8k(v)
+	return _c
+}
+
+// SetNillableImagePrice8k sets the "image_price_8k" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableImagePrice8k(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetImagePrice8k(*v)
 	}
 	return _c
 }
@@ -1202,6 +1244,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultRateMultiplier
 		_c.mutation.SetRateMultiplier(v)
 	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		v := group.DefaultSubsiteDistributable
+		_c.mutation.SetSubsiteDistributable(v)
+	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		v := group.DefaultPeakRateEnabled
 		_c.mutation.SetPeakRateEnabled(v)
@@ -1422,6 +1468,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.RateMultiplier(); !ok {
 		return &ValidationError{Name: "rate_multiplier", err: errors.New(`ent: missing required field "Group.rate_multiplier"`)}
+	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		return &ValidationError{Name: "subsite_distributable", err: errors.New(`ent: missing required field "Group.subsite_distributable"`)}
 	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		return &ValidationError{Name: "peak_rate_enabled", err: errors.New(`ent: missing required field "Group.peak_rate_enabled"`)}
@@ -1690,6 +1739,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldRateMultiplier, field.TypeFloat64, value)
 		_node.RateMultiplier = value
 	}
+	if value, ok := _c.mutation.SubsiteDistributable(); ok {
+		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+		_node.SubsiteDistributable = value
+	}
+	if value, ok := _c.mutation.SubsiteMinRateMultiplier(); ok {
+		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
+		_node.SubsiteMinRateMultiplier = &value
+	}
 	if value, ok := _c.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 		_node.PeakRateEnabled = value
@@ -1773,6 +1830,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ImagePrice4k(); ok {
 		_spec.SetField(group.FieldImagePrice4k, field.TypeFloat64, value)
 		_node.ImagePrice4k = &value
+	}
+	if value, ok := _c.mutation.ImagePrice8k(); ok {
+		_spec.SetField(group.FieldImagePrice8k, field.TypeFloat64, value)
+		_node.ImagePrice8k = &value
 	}
 	if value, ok := _c.mutation.BatchImageDiscountMultiplier(); ok {
 		_spec.SetField(group.FieldBatchImageDiscountMultiplier, field.TypeFloat64, value)
@@ -2228,6 +2289,42 @@ func (u *GroupUpsert) AddRateMultiplier(v float64) *GroupUpsert {
 	return u
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsert) SetSubsiteDistributable(v bool) *GroupUpsert {
+	u.Set(group.FieldSubsiteDistributable, v)
+	return u
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteDistributable() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteDistributable)
+	return u
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) SetSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Set(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) AddSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Add(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) ClearSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetNull(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsert) SetPeakRateEnabled(v bool) *GroupUpsert {
 	u.Set(group.FieldPeakRateEnabled, v)
@@ -2555,6 +2652,30 @@ func (u *GroupUpsert) AddImagePrice4k(v float64) *GroupUpsert {
 // ClearImagePrice4k clears the value of the "image_price_4k" field.
 func (u *GroupUpsert) ClearImagePrice4k() *GroupUpsert {
 	u.SetNull(group.FieldImagePrice4k)
+	return u
+}
+
+// SetImagePrice8k sets the "image_price_8k" field.
+func (u *GroupUpsert) SetImagePrice8k(v float64) *GroupUpsert {
+	u.Set(group.FieldImagePrice8k, v)
+	return u
+}
+
+// UpdateImagePrice8k sets the "image_price_8k" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateImagePrice8k() *GroupUpsert {
+	u.SetExcluded(group.FieldImagePrice8k)
+	return u
+}
+
+// AddImagePrice8k adds v to the "image_price_8k" field.
+func (u *GroupUpsert) AddImagePrice8k(v float64) *GroupUpsert {
+	u.Add(group.FieldImagePrice8k, v)
+	return u
+}
+
+// ClearImagePrice8k clears the value of the "image_price_8k" field.
+func (u *GroupUpsert) ClearImagePrice8k() *GroupUpsert {
+	u.SetNull(group.FieldImagePrice8k)
 	return u
 }
 
@@ -3473,6 +3594,48 @@ func (u *GroupUpsertOne) UpdateRateMultiplier() *GroupUpsertOne {
 	})
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertOne) SetSubsiteDistributable(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteDistributable() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) ClearSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertOne) SetPeakRateEnabled(v bool) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -3855,6 +4018,34 @@ func (u *GroupUpsertOne) UpdateImagePrice4k() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearImagePrice4k() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearImagePrice4k()
+	})
+}
+
+// SetImagePrice8k sets the "image_price_8k" field.
+func (u *GroupUpsertOne) SetImagePrice8k(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetImagePrice8k(v)
+	})
+}
+
+// AddImagePrice8k adds v to the "image_price_8k" field.
+func (u *GroupUpsertOne) AddImagePrice8k(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddImagePrice8k(v)
+	})
+}
+
+// UpdateImagePrice8k sets the "image_price_8k" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateImagePrice8k() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateImagePrice8k()
+	})
+}
+
+// ClearImagePrice8k clears the value of the "image_price_8k" field.
+func (u *GroupUpsertOne) ClearImagePrice8k() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearImagePrice8k()
 	})
 }
 
@@ -5066,6 +5257,48 @@ func (u *GroupUpsertBulk) UpdateRateMultiplier() *GroupUpsertBulk {
 	})
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertBulk) SetSubsiteDistributable(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteDistributable() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) ClearSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertBulk) SetPeakRateEnabled(v bool) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -5448,6 +5681,34 @@ func (u *GroupUpsertBulk) UpdateImagePrice4k() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearImagePrice4k() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearImagePrice4k()
+	})
+}
+
+// SetImagePrice8k sets the "image_price_8k" field.
+func (u *GroupUpsertBulk) SetImagePrice8k(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetImagePrice8k(v)
+	})
+}
+
+// AddImagePrice8k adds v to the "image_price_8k" field.
+func (u *GroupUpsertBulk) AddImagePrice8k(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddImagePrice8k(v)
+	})
+}
+
+// UpdateImagePrice8k sets the "image_price_8k" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateImagePrice8k() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateImagePrice8k()
+	})
+}
+
+// ClearImagePrice8k clears the value of the "image_price_8k" field.
+func (u *GroupUpsertBulk) ClearImagePrice8k() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearImagePrice8k()
 	})
 }
 

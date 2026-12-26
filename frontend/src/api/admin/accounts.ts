@@ -91,6 +91,21 @@ export interface AccountListWithEtagResult {
   data: PaginatedResponse<AccountListItem> | null
 }
 
+export interface AccountAntiDistillationConfig {
+  enabled: boolean
+  pause_minutes: number
+}
+
+export async function getAntiDistillation(id: number): Promise<AccountAntiDistillationConfig> {
+  const { data } = await apiClient.get<AccountAntiDistillationConfig>(`/admin/accounts/${id}/anti-distillation`)
+  return data
+}
+
+export async function saveAntiDistillation(id: number, config: AccountAntiDistillationConfig): Promise<AccountAntiDistillationConfig> {
+  const { data } = await apiClient.put<AccountAntiDistillationConfig>(`/admin/accounts/${id}/anti-distillation`, config)
+  return data
+}
+
 export interface AccountUpstreamBillingRatesWithEtagResult {
   notModified: boolean
   etag: string | null
@@ -1217,6 +1232,18 @@ export async function probeOpenAICodexState(
   return data
 }
 
+export interface PersistentProbeResult {
+  model?: string
+  verdict: 'accepted' | 'rejected' | 'inconclusive'
+  reason?: 'unsupported_account' | 'model_scope' | 'unavailable' | 'proxy' | 'auth' | 'transport' | 'upstream' | 'stream'
+  http_status?: number
+}
+
+export async function probePersistent(id: number, modelId: string, signal: AbortSignal): Promise<PersistentProbeResult> {
+  const { data } = await apiClient.post<PersistentProbeResult>(`/admin/accounts/${id}/persistent-probe`, { model_id: modelId }, { timeout: 60_000, signal })
+  return data
+}
+
 export async function getOllamaCloudUsageSettings(): Promise<OllamaCloudUsageSettings> {
   const { data } = await apiClient.get<OllamaCloudUsageSettings>('/admin/accounts/ollama-cloud-usage/settings')
   return data
@@ -1299,6 +1326,8 @@ export async function getOpenAIRequestTimezones(): Promise<{ default: string; ti
 }
 
 export const accountsAPI = {
+  getAntiDistillation,
+  saveAntiDistillation,
   getConcurrencySummary,
  getPerformance, savePerformance, releasePerformance, getPerformanceEvents,
   getOpenAIRequestTimezones,

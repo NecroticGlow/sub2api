@@ -97,6 +97,7 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
+	operatorRule                       *catalogRule
 	domesticLedgerModel                string
 	UltrafastMultiplier                float64
 	InputPricePerToken                 float64 // 每token输入价格 (USD)
@@ -196,6 +197,9 @@ func pricingWithPriorityMultiplier(base *ModelPricing, multiplier float64) *Mode
 
 // UsageTokens 使用的token数量
 type UsageTokens struct {
+	AudioInputTokens       int // Uncached audio, included in InputTokens.
+	AudioCacheReadTokens   int // Included in CacheReadTokens.
+	AudioOutputTokens      int // Included in OutputTokens.
 	InputTokens            int
 	ImageInputTokens       int
 	ImageCacheReadTokens   int
@@ -851,10 +855,17 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// TypeSafe Jev bills input tokens only: $0.042 per million tokens.
-	s.fallbackPrices["jev-latest"] = &ModelPricing{
+	// TypeSafe Jev（System One 决策模型）：输入 $0.042/M、输出免费。仅输入计费，不设缓存价。
+	// Source: https://docs.typesafe.ai/models（当前版本 1.16.0 / 1.14.0 / 1.13.0）
+	// 按标准列表价记账，不采用 docs 对 jev-1.16.0 的限时 50% 促销价（至 2026-12-31），
+	// 与仓库其它模型采用列表价的口径一致，避免回退价随促销到期失效。
+	// 任意 jev-* 版本/别名另由 getFallbackPricing 按家族匹配。
+	jevPricing := &ModelPricing{
 		InputPricePerToken:  0.042 / 1_000_000,
 		OutputPricePerToken: 0,
+	}
+	for _, model := range []string{"jev-latest", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0", "jev-preview"} {
+		s.fallbackPrices[model] = jevPricing
 	}
 
 	// ---- 智谱 GLM（Z.AI）----
@@ -863,6 +874,20 @@ func (s *BillingService) initFallbackPricing() {
 	// GLM-4.6 与 GLM-4.5 在 z.ai 国际版上定价一致；GLM-4.5 国内按 ¥0.8/¥2，汇率换算后约 $0.112/$0.28，与国际版 $0.6/$2.2 不同，本分支采用国际版 USD 口径与现有 Claude/GPT 一致。
 	// GLM-5.3 / GLM-5.2 与 GLM-5.1 在 z.ai 上同价。
 	// GLM-5.3-Flash 列表价 $0.15/$0.50（2026-09-09 前五折促销，此处按列表价，与其它模型口径一致）。
+	// GLM-5.4 与 GLM-5.3 在 z.ai 上同价；GLM-5.3-FlashX 列表价 $0.37/$1.25/$0.075
+	// （2026-12-08 核对 https://docs.z.ai/guides/overview/pricing）。
+	s.fallbackPrices["glm-5.4"] = &ModelPricing{
+		InputPricePerToken:     1.4e-6, // $1.40 per MTok
+		OutputPricePerToken:    4.4e-6, // $4.40 per MTok
+		CacheReadPricePerToken: 0.26e-6,
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["glm-5.3-flashx"] = &ModelPricing{
+		InputPricePerToken:     0.37e-6,  // $0.37 per MTok
+		OutputPricePerToken:    1.25e-6,  // $1.25 per MTok
+		CacheReadPricePerToken: 0.075e-6, // $0.075 per MTok
+		SupportsCacheBreakdown: false,
+	}
 	s.fallbackPrices["glm-5.3-flash"] = &ModelPricing{
 		InputPricePerToken:     0.15e-6, // $0.15 per MTok
 		OutputPricePerToken:    0.5e-6,  // $0.50 per MTok
@@ -1117,6 +1142,16 @@ func (s *BillingService) initFallbackPricing() {
 	// 语义，getFallbackPricing 末尾 return nil），显式拒绝而非误配。
 	// gpt-oss 两档（120b / 20b）价差约 4 倍，匹配必须按完整 tag 前缀分开，
 	// 禁止裸 "gpt-oss" 前缀（见 getFallbackPricing）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费（定价页输出标 "-"）。
+	// Source: https://ollama.com/pricing
+	// 无已公布缓存输入价，System One 只回报 input/output token，故仅输入计费、
+	// 不设 CacheReadPricePerToken（与 Jev 一致，不臆造缓存价）。
+	clefPricing := &ModelPricing{
+		InputPricePerToken:  0.24 / 1_000_000,
+		OutputPricePerToken: 0,
+	}
+	s.fallbackPrices["clef"] = clefPricing
+	s.fallbackPrices["clef-2"] = clefPricing
 	s.fallbackPrices["gpt-oss:120b"] = &ModelPricing{
 		InputPricePerToken:     0.15e-6,  // $0.15 per MTok
 		OutputPricePerToken:    0.60e-6,  // $0.60 per MTok
@@ -1297,7 +1332,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 			ImageOutputPricePerToken: p.OutputCostPerImageToken,
 		}
 	}
-	if modelLower == "jev-latest" {
+	// TypeSafe Jev：jev-latest、带版本 jev-* 与 jev-preview 别名统一按输入 $0.042/M。
+	// Source: https://docs.typesafe.ai/models
+	if modelLower == "jev-latest" || strings.HasPrefix(modelLower, "jev-") {
 		return s.fallbackPrices["jev-latest"]
 	}
 
@@ -1414,10 +1451,19 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// 匹配策略：长 key 优先（具体模型 → 系列 / 厂商），未知型号不回退以避免误计价。
 	// 与 DeepSeek 一样采用"白名单"语义：未在本表命中的国产模型 alias 一律不返回兜底价。
 
-	// 智谱 GLM（z.ai 公开 SKU：glm-5.3 / glm-5.3-flash / glm-5.2 / glm-5.1 / glm-5 / glm-5-turbo / glm-4.7 / glm-4.6 / glm-4.5 等）
+	// 智谱 GLM（z.ai 公开 SKU：glm-5.4 / glm-5.3-flashx / glm-5.3 / glm-5.3-flash / glm-5.2 / glm-5.1 / glm-5 / glm-5-turbo / glm-4.7 / glm-4.6 / glm-4.5 等）
 	// 匹配顺序：先判别最高 tier，再依次降级。
 	// 注意：带小数点的型号必须排在裸 "glm-5" 之前，否则会被 strings.Contains 抢走；
-	// glm-5.3-flash 必须排在 glm-5.3 之前（前者包含后者子串）。
+	// glm-5.3-flash 必须排在 glm-5.3 之前（前者包含后者子串）；
+	// glm-5.4 与 glm-5.3-flashx 必须排在 glm-5.3-flash 与裸 glm-5 之前：
+	// 前者包含 "glm-5"，后者包含 "glm-5.3-flash"。glm-5.4-xxx 这类变体由
+	// Contains("glm-5.4") 自然覆盖，无需单独分支。
+	if strings.Contains(modelLower, "glm-5.4") {
+		return s.fallbackPrices["glm-5.4"]
+	}
+	if strings.Contains(modelLower, "glm-5.3-flashx") || strings.Contains(modelLower, "glm-5.3flashx") {
+		return s.fallbackPrices["glm-5.3-flashx"]
+	}
 	if strings.Contains(modelLower, "glm-5.3-flash") || strings.Contains(modelLower, "glm-5.3flash") {
 		return s.fallbackPrices["glm-5.3-flash"]
 	}
@@ -1548,6 +1594,15 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// 兜底。前缀/子串规则天然覆盖 "-cloud" 变体（真实请求形态，见
 	// openai_gateway_ollama_cloud_max_tokens_test.go）与其它 tag 后缀。未列出的
 	// ollama 模型名沿用白名单语义：落到函数末尾 return nil（拒绝计费）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费。
+	// Source: https://ollama.com/pricing
+	// 仅精确名与 tag 前缀匹配，禁止裸 "clef" 子串以免误命中无关模型。
+	if modelLower == "clef" || strings.HasPrefix(modelLower, "clef:") {
+		return s.fallbackPrices["clef"]
+	}
+	if modelLower == "clef-2" || strings.HasPrefix(modelLower, "clef-2:") {
+		return s.fallbackPrices["clef-2"]
+	}
 	if strings.HasPrefix(modelLower, "gpt-oss:120b") {
 		return s.fallbackPrices["gpt-oss:120b"]
 	}
@@ -1728,7 +1783,7 @@ func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 	}
 	if s.pricingService != nil {
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
-			return pricing.InputCostPerToken > 0 || pricing.OutputCostPerToken > 0
+			return pricing.operatorRule != nil && pricing.operatorRule.err == nil || pricing.InputCostPerToken > 0 || pricing.OutputCostPerToken > 0
 		}
 	}
 	pricing, ok := s.fallbackPrices[model]
@@ -1744,12 +1799,24 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 // 优先级：价格表（override_file 等）按确定性识别配置的值 > 内置型号价 > 内置 Pro/Flash 系列兜底价；
 // 均未命中返回 0。
 func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
+	price, _ := s.cacheStorageRate(model)
+	return price
+}
+
+// An explicit zero is a configured free rate. It must stop alias fallback.
+func (s *BillingService) cacheStorageRate(model string) (float64, bool) {
 	if s != nil && s.pricingService != nil {
-		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && pricing.CacheStorageCostPerTokenPerHour > 0 {
-			return pricing.CacheStorageCostPerTokenPerHour
+		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil {
+			if rule := pricing.operatorRule; rule != nil && rule.err == nil && rule.tariff.Storage != nil {
+				return *rule.tariff.Storage / 1e6, true
+			}
+			if pricing.CacheStorageCostPerTokenPerHour > 0 {
+				return pricing.CacheStorageCostPerTokenPerHour, true
+			}
 		}
 	}
-	return builtinGeminiCacheStoragePrice(model)
+	price := builtinGeminiCacheStoragePrice(model)
+	return price, price > 0
 }
 
 // getModelPricingAt 保留带计费时点的内部调用接口。DeepSeek 默认低谷价
@@ -1773,7 +1840,7 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 			return pricing, nil
 		}
 		retry, retryErr := s.getModelPricingAtOnce(stripped, pricingAt, true)
-		if retryErr == nil && (retry.InputPricePerToken > 0 || retry.OutputPricePerToken > 0) {
+		if retryErr == nil && (retry.operatorRule != nil || retry.InputPricePerToken > 0 || retry.OutputPricePerToken > 0) {
 			return retry, nil
 		}
 		if pricing, err := s.getModelPricingAtOnce(model, pricingAt, false); err == nil {
@@ -1816,13 +1883,14 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 			price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
 			enableBreakdown := price1h > 0 && price1h > price5m
 			return s.applyModelSpecificPricingPolicyEx(model, &ModelPricing{
+				operatorRule:                       litellmPricing.operatorRule,
 				domesticLedgerModel:                litellmPricing.domesticLedgerModel,
 				priceOverrides:                     litellmPricing.priceOverrides,
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (litellmPricing.domesticLedgerModel != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || normalizeOpenAIGPT62Model(model) != "" || normalizeGPT63PricingModel(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+				CacheCreationPriceExplicit:         (litellmPricing.managedTokenRates || litellmPricing.domesticLedgerModel != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || normalizeOpenAIGPT62Model(model) != "" || normalizeGPT63PricingModel(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 				CacheCreation12hPricePerToken:      litellmPricing.CacheCreationInputTokenCost12h,
 				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
@@ -1897,6 +1965,11 @@ func channelTierOverridePrice(baseStandard, baseTier, channelStandard float64) f
 func applyChannelTokenPriceOverrides(pricing *ModelPricing, channelPricing *ChannelModelPricing) {
 	if pricing == nil || channelPricing == nil {
 		return
+	}
+	// An explicit channel or group card owns the bill. Multiplier-only
+	// rules still compose with the administrator's global tariff.
+	if pricing.operatorRule != nil && channelModelPricingHasExplicitRate(channelPricing) {
+		pricing.operatorRule = nil
 	}
 	if channelPricing.InputPrice != nil {
 		priority := channelTierOverridePrice(pricing.InputPricePerToken, pricing.InputPricePerTokenPriority, *channelPricing.InputPrice)
@@ -1973,7 +2046,10 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 		if err != nil {
 			return nil, err
 		}
-		breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongContextBilling && !input.DisableModelLongContextPricing)
+		breakdown, err := s.priceUsage(pricing, input, applyLongContextBilling && !input.DisableModelLongContextPricing)
+		if err != nil {
+			return nil, err
+		}
 		applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 		return breakdown, nil
 	}
@@ -2004,7 +2080,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 	default: // BillingModeToken
 		breakdown, err = s.calculateTokenCost(resolved, input)
 	}
-	if err == nil && breakdown != nil {
+	if err == nil && breakdown != nil && breakdown.BillingMode == "" {
 		breakdown.BillingMode = string(resolved.Mode)
 		if breakdown.BillingMode == "" {
 			breakdown.BillingMode = string(BillingModeToken)
@@ -2067,7 +2143,10 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
 
-	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
+	breakdown, err := s.priceUsage(pricing, input, applyLongCtx)
+	if err != nil {
+		return nil, err
+	}
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 	return breakdown, nil
@@ -2336,7 +2415,7 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 		return nil, err
 	}
 
-	return s.computeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, longContextBillingEnabled), nil
+	return s.priceUsage(pricing, CostInput{Tokens: tokens, RateMultiplier: rateMultiplier, ServiceTier: serviceTier}, longContextBillingEnabled)
 }
 
 // applyModelSpecificPricingPolicy 对目录数据做模型特定修正：DeepSeek 官方价
@@ -2558,6 +2637,7 @@ type ImagePriceConfig struct {
 	Price1K *float64 // 1K 尺寸价格（nil 表示使用默认值）
 	Price2K *float64 // 2K 尺寸价格（nil 表示使用默认值）
 	Price4K *float64 // 4K 尺寸价格（nil 表示使用默认值）
+	Price8K *float64 // 8K 尺寸价格（nil 表示使用默认值）
 }
 
 // VideoPriceConfig 视频生成计费配置。所有价格均为**每秒**单价（USD/s），与 xAI 官方计费口径一致。
@@ -2756,7 +2836,7 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 
 // CalculateImageCost 计算图片生成费用
 // model: 请求的模型名称（用于获取 LiteLLM 默认价格）
-// imageSize: 图片尺寸 "1K", "2K", "4K"
+// imageSize: 图片尺寸 "1K", "2K", "4K", "8K"
 // imageCount: 生成的图片数量
 // groupConfig: 分组配置的价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
@@ -2834,6 +2914,10 @@ func (s *BillingService) getImageUnitPrice(model string, imageSize string, group
 			if groupConfig.Price4K != nil {
 				return *groupConfig.Price4K
 			}
+		case "8K":
+			if groupConfig.Price8K != nil {
+				return *groupConfig.Price8K
+			}
 		}
 	}
 
@@ -2871,6 +2955,9 @@ func (s *BillingService) getDefaultImagePrice(model string, imageSize string) fl
 	if price, ok := getDefaultGrokImagineImagePrice(model, imageSize); ok {
 		return price
 	}
+	if price, ok := getDefaultGeminiNanoBanana3ImagePrice(model, imageSize); ok {
+		return price
+	}
 
 	basePrice := 0.0
 
@@ -2887,15 +2974,41 @@ func (s *BillingService) getDefaultImagePrice(model string, imageSize string) fl
 		basePrice = defaultImageGenerationPrice
 	}
 
-	// 2K 尺寸 1.5 倍，4K 尺寸翻倍
+	// 2K 尺寸 1.5 倍，4K 尺寸翻倍，8K 尺寸 4 倍
 	if imageSize == "2K" {
 		return basePrice * 1.5
 	}
 	if imageSize == "4K" {
 		return basePrice * 2
 	}
+	if imageSize == "8K" {
+		return basePrice * 4
+	}
 
 	return basePrice
+}
+
+func isGeminiNanoBanana3Model(model string) bool {
+	normalized := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
+	return normalized == "gemini-nano-banana-3" || strings.HasPrefix(normalized, "gemini-nano-banana-3-")
+}
+
+func getDefaultGeminiNanoBanana3ImagePrice(model string, imageSize string) (float64, bool) {
+	if !isGeminiNanoBanana3Model(model) {
+		return 0, false
+	}
+	switch NormalizeImageBillingTierOrDefault(imageSize) {
+	case ImageBillingSize1K:
+		return 0.0336, true
+	case ImageBillingSize2K:
+		return 0.0504, true
+	case ImageBillingSize4K:
+		return 0.1130, true
+	case ImageBillingSize8K:
+		return 0.3402, true
+	default:
+		return 0.0504, true
+	}
 }
 
 func (s *BillingService) getDefaultVideoPrice(model string, resolution string) float64 {
@@ -2940,7 +3053,7 @@ func getGrokImagineImageTierPrice(imageSize string, price1K float64, price2K flo
 	switch NormalizeImageBillingTierOrDefault(imageSize) {
 	case ImageBillingSize1K:
 		return price1K
-	case ImageBillingSize2K, ImageBillingSize4K:
+	case ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K:
 		return price2K
 	default:
 		return price2K

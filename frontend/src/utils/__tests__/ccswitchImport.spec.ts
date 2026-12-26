@@ -288,6 +288,15 @@ describe('ccswitchImport utils', () => {
     expect(embedded.config).not.toContain("[features]")
   })
 
+  it.each(['http', 'websocket'] as const)('preserves %s transport with provider auth and the fixed catalog endpoint', codexTransport => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({ ...baseInput, app: 'codex', codexTransport }))
+    const { config } = JSON.parse(atob(params.get('config')!))
+    expect(config).toContain(`supports_websockets = ${codexTransport === 'websocket'}`)
+    expect(config).toContain('http_headers = { "x-openai-actor-authorization" = "local-image-extension" }')
+    expect(config).toContain('model_catalog_url = "https://wanwuplus.com/v1/models"')
+    expect(config).toContain('requires_openai_auth = false')
+  })
+
   it('encodes embedded Codex configuration as UTF-8 and escapes TOML strings', () => {
     const apiKey = 'sk-"test\\key'
     const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({

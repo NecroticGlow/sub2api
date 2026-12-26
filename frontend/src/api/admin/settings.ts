@@ -11,6 +11,7 @@ import type {
   CustomEndpoint,
   CustomMenuItem,
   LoginAgreementDocument,
+  ModelPlazaMode,
   NotifyEmailEntry,
 } from "@/types";
 import type { RechargeBonusTier } from "@/utils/rechargeBonus";
@@ -163,8 +164,10 @@ export type PaymentVisibleMethodSource =
   | ""
   | "official_alipay"
   | "easypay_alipay"
+  | "qufu_alipay"
   | "official_wxpay"
-  | "easypay_wxpay";
+  | "easypay_wxpay"
+  | "qufu_wxpay";
 export type WeChatConnectMode = "open" | "mp" | "mobile";
 
 export interface PaymentVisibleMethodSourceOption {
@@ -206,6 +209,11 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_OPTIONS: Record<
       labelZh: "易支付支付宝",
       labelEn: "EasyPay Alipay",
     },
+    {
+      value: "qufu_alipay",
+      labelZh: "玩付宝支付宝",
+      labelEn: "Wanfubao Alipay",
+    },
   ],
   wxpay: [
     { value: "", labelZh: "未配置", labelEn: "Not configured" },
@@ -218,6 +226,11 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_OPTIONS: Record<
       value: "easypay_wxpay",
       labelZh: "易支付微信",
       labelEn: "EasyPay WeChat Pay",
+    },
+    {
+      value: "qufu_wxpay",
+      labelZh: "玩付宝微信",
+      labelEn: "Wanfubao WeChat Pay",
     },
   ],
 };
@@ -232,6 +245,8 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_ALIASES: Record<
     official: "official_alipay",
     easypay_alipay: "easypay_alipay",
     easypay: "easypay_alipay",
+    qufu_alipay: "qufu_alipay",
+    qufu: "qufu_alipay",
   },
   wxpay: {
     official_wxpay: "official_wxpay",
@@ -241,6 +256,8 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_ALIASES: Record<
     official: "official_wxpay",
     easypay_wxpay: "easypay_wxpay",
     easypay: "easypay_wxpay",
+    qufu_wxpay: "qufu_wxpay",
+    qufu: "qufu_wxpay",
   },
 };
 const WECHAT_CONNECT_MODE_OPTIONS: WeChatConnectModeOption[] = [
@@ -430,6 +447,20 @@ export function deriveWeChatConnectStoredMode(
   return normalizeWeChatConnectMode(legacyMode);
 }
 
+export interface EmailCodeProtection {
+  enabled: boolean;
+  window_minutes: number;
+  ip_max: number;
+  user_max: number;
+  email_max: number;
+  ip_distinct_max: number;
+  user_distinct_max: number;
+  cooldown_seconds: number;
+  user_block_minutes: number;
+  shared_per_minute: number;
+  reserve_per_minute: number;
+}
+
 /**
  * System settings interface
  */
@@ -440,6 +471,8 @@ export interface SystemSettings {
 	prism_browser_api_key_configured: boolean;
   // Registration settings
   registration_enabled: boolean;
+  email_code_protection_revision?: string;
+  email_code_protection?: EmailCodeProtection;
   login_rate_limit_enabled: boolean;
   registration_ip_limit_enabled: boolean;
   email_verify_enabled: boolean;
@@ -547,6 +580,7 @@ export interface SystemSettings {
   turnstile_enabled: boolean;
   turnstile_site_key: string;
   turnstile_secret_key_configured: boolean;
+  turnstile_login_exempt_threshold: number;
   tencent_captcha_enabled: boolean;
   tencent_captcha_app_id: string;
   tencent_captcha_app_secret_key_configured: boolean;
@@ -655,6 +689,7 @@ export interface SystemSettings {
   grok_default_base_url_mode: string;
   grok_video_source_url_enabled: boolean;
   openai_409_omit_encrypted_history_enabled: boolean;
+  openai_same_user_continuation_enabled: boolean;
   openai_400_omit_encrypted_history_enabled: boolean;
 
   // Per-platform account auto-pause thresholds (100 = disabled)
@@ -720,6 +755,8 @@ export interface SystemSettings {
   web_search_emulation_enabled?: boolean;
 
   // Payment configuration
+  catfk_enabled?: boolean;
+  catfk_shop_url?: string;
   payment_enabled: boolean;
   risk_control_enabled: boolean;
 
@@ -739,6 +776,8 @@ export interface SystemSettings {
   payment_balance_recharge_multiplier: number;
   payment_subscription_usd_to_cny_rate: number;
   payment_recharge_fee_rate: number;
+  payment_recharge_fee_waiver_min: number;
+  payment_usdt_recharge_fee_waiver_min: number;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;
@@ -812,9 +851,14 @@ export interface SystemSettings {
   subscription_enabled: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  api_key_group_failover_enabled?: boolean;
+  public_transit_enabled: boolean;
+  public_transit_page_enabled: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
+  model_plaza_mode?: ModelPlazaMode;
+  model_plaza_performance_enabled?: boolean;
   model_plaza_require_auth: boolean;
   model_plaza_description: string;
   model_plaza_usd_to_cny_rate?: number;
@@ -867,6 +911,8 @@ export interface UpdateSettingsRequest {
 	prism_browser_base_url?: string;
 	prism_browser_api_key?: string;
   registration_enabled?: boolean;
+  email_code_protection_revision?: string;
+  email_code_protection?: Partial<EmailCodeProtection>;
   login_rate_limit_enabled?: boolean;
   registration_ip_limit_enabled?: boolean;
   email_verify_enabled?: boolean;
@@ -966,6 +1012,7 @@ export interface UpdateSettingsRequest {
   turnstile_enabled?: boolean;
   turnstile_site_key?: string;
   turnstile_secret_key?: string;
+  turnstile_login_exempt_threshold?: number;
   tencent_captcha_enabled?: boolean;
   tencent_captcha_app_id?: string;
   tencent_captcha_app_secret_key?: string;
@@ -1062,6 +1109,7 @@ export interface UpdateSettingsRequest {
   grok_default_base_url_mode?: string;
   grok_video_source_url_enabled?: boolean;
   openai_409_omit_encrypted_history_enabled?: boolean;
+  openai_same_user_continuation_enabled?: boolean;
   openai_400_omit_encrypted_history_enabled?: boolean;
   account_scheduling_thresholds?: AccountSchedulingThresholdsMap;
   enable_identity_patch?: boolean;
@@ -1110,6 +1158,8 @@ export interface UpdateSettingsRequest {
   codex_cli_only_allow_app_server_clients?: boolean;
   codex_cli_only_engine_fingerprint_signals?: string;
   // Payment configuration
+  catfk_enabled?: boolean;
+  catfk_shop_url?: string;
   payment_enabled?: boolean;
   risk_control_enabled?: boolean;
 
@@ -1129,6 +1179,8 @@ export interface UpdateSettingsRequest {
   payment_balance_recharge_multiplier?: number;
   payment_subscription_usd_to_cny_rate?: number;
   payment_recharge_fee_rate?: number;
+  payment_recharge_fee_waiver_min?: number;
+  payment_usdt_recharge_fee_waiver_min?: number;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;
@@ -1188,9 +1240,14 @@ export interface UpdateSettingsRequest {
   subscription_enabled?: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  api_key_group_failover_enabled?: boolean;
+  public_transit_enabled?: boolean;
+  public_transit_page_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;
+  model_plaza_mode?: ModelPlazaMode;
+  model_plaza_performance_enabled?: boolean;
   model_plaza_require_auth?: boolean;
   model_plaza_description?: string;
   model_plaza_usd_to_cny_rate?: number;
@@ -1605,6 +1662,30 @@ export async function updateOpenAIResponseHeaderTimeoutSettings(
   return data;
 }
 
+export type OpenAIWebSocketIngressMode = "auto" | "enabled" | "disabled";
+
+export interface OpenAIWebSocketIngressSettings {
+  mode: OpenAIWebSocketIngressMode;
+  enabled: boolean;
+}
+
+export async function getOpenAIWebSocketIngressSettings(): Promise<OpenAIWebSocketIngressSettings> {
+  const { data } = await apiClient.get<OpenAIWebSocketIngressSettings>(
+    "/admin/settings/openai-websocket-ingress",
+  );
+  return data;
+}
+
+export async function updateOpenAIWebSocketIngressSettings(
+  settings: { mode: OpenAIWebSocketIngressMode },
+): Promise<OpenAIWebSocketIngressSettings> {
+  const { data } = await apiClient.put<OpenAIWebSocketIngressSettings>(
+    "/admin/settings/openai-websocket-ingress",
+    settings,
+  );
+  return data;
+}
+
 export interface AccountPerformanceSettings {
   window_minutes: number;
 }
@@ -1695,6 +1776,8 @@ export interface OpenAIFastPolicySettings {
  * Beta policy rule interface
  */
 export interface BetaPolicyRule {
+  allow_account_ids?: number[];
+  allow_group_ids?: number[];
   beta_token: string;
   action: "pass" | "filter" | "block";
   scope: "all" | "oauth" | "apikey" | "bedrock";
@@ -1740,7 +1823,7 @@ export async function updateBetaPolicySettings(
 // --- Web Search Emulation Config ---
 
 export interface WebSearchProviderConfig {
-  type: "brave" | "tavily" | "deepseek" | "exa";
+  type: "brave" | "tavily" | "deepseek" | "exa" | "searchapi";
   api_key: string;
   api_key_configured: boolean;
   quota_limit: number | null;
@@ -1820,6 +1903,8 @@ export const settingsAPI = {
   updateStreamTimeoutSettings,
   getOpenAIResponseHeaderTimeoutSettings,
   updateOpenAIResponseHeaderTimeoutSettings,
+  getOpenAIWebSocketIngressSettings,
+  updateOpenAIWebSocketIngressSettings,
   getAccountPerformanceSettings,
   updateAccountPerformanceSettings,
   getRectifierSettings,

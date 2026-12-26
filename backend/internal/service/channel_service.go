@@ -101,8 +101,9 @@ type channelCache struct {
 	groupPlatform           map[int64]string                                    // groupID → platform
 
 	// 冷路径（CRUD 操作）
-	byID     map[int64]*Channel
-	loadedAt time.Time
+	byID            map[int64]*Channel
+	loadedAt        time.Time
+	isErrorFallback bool
 }
 
 // ChannelMappingResult 渠道映射查找结果
@@ -283,6 +284,7 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 func (s *ChannelService) storeErrorCache() {
 	errorCache := newEmptyChannelCache()
 	errorCache.loadedAt = time.Now().Add(-(channelCacheTTL - channelErrorTTL))
+	errorCache.isErrorFallback = true
 	s.cache.Store(errorCache)
 }
 
@@ -508,6 +510,23 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
+// GetChannelForGroupStrict 与 GetChannelForGroup 类似，但在数据库加载失败后的短时
+// error-backoff 空缓存窗口期内仍返回错误，供安全/特性开关实现 fail-closed 策略。
+func (s *ChannelService) GetChannelForGroupStrict(ctx context.Context, groupID int64) (*Channel, error) {
+	cache, err := s.loadCache(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cache.isErrorFallback {
+		return nil, fmt.Errorf("channel cache is in error backoff state")
+	}
+	ch, ok := cache.channelByGroupID[groupID]
+	if !ok || !ch.IsActive() {
+		return nil, nil
+	}
+	return ch.Clone(), nil
+}
+
 // ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。
 // 只读取内存缓存（与网关热路径共用），不会产生额外的数据库查询。
 func (s *ChannelService) ResponseModelExposedChannels(ctx context.Context, ids []int64) map[int64]bool {
@@ -630,6 +649,10 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 // resolveMapping 基于已查找的渠道信息解析模型映射。
 // antigravity 分组依次尝试所有匹配平台，确保跨平台同名映射各自独立。
 func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappingResult {
+	return resolveMappingForPlatform(lk, groupID, lk.platform, model)
+}
+
+func resolveMappingForPlatform(lk *channelLookup, groupID int64, platform, model string) ChannelMappingResult {
 	// lk.channel 来自已装填的缓存，BillingModelSource 已在 populateChannelCache 阶段归一化，
 	// 这里无需重复兜底。
 	result := ChannelMappingResult{
@@ -639,7 +662,7 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	}
 
 	modelLower := strings.ToLower(model)
-	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
+	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
 		result.Mapped = true
 	}
@@ -651,24 +674,32 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 // 只在本平台的定价列表中查找；匹配顺序与 lookupChannelPricingNormalized 对齐
 // （字面 → Codex 归一 → 剥 ":tag"），避免基础名渠道价能计费却被模型限制误拦截。
 func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
+	return checkRestrictedForPlatform(lk, groupID, lk.platform, model)
+}
+
+func checkRestrictedForPlatform(lk *channelLookup, groupID int64, platform, model string) bool {
 	if !lk.channel.RestrictModels {
 		return false
 	}
-	modelLower := strings.ToLower(strings.TrimSpace(model))
-	if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower) != nil {
-		return false
+	return lookupChannelPriceRule(lk.cache, groupID, platform, model) == nil
+}
+
+// lookupChannelPriceRule keeps the listing and dispatch allowlist on the same
+// exact, wildcard, Codex alias and tagged model matching rules.
+func lookupChannelPriceRule(cache *channelCache, groupID int64, platform, model string) *ChannelModelPricing {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if price := lookupPricingAcrossPlatforms(cache, groupID, platform, model); price != nil {
+		return price
 	}
 	if normalized := normalizeKnownOpenAICodexModel(model); normalized != "" && !strings.EqualFold(normalized, strings.TrimSpace(model)) {
-		if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(normalized)) != nil {
-			return false
+		if price := lookupPricingAcrossPlatforms(cache, groupID, platform, strings.ToLower(normalized)); price != nil {
+			return price
 		}
 	}
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
-		if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(stripped)) != nil {
-			return false
-		}
+		return lookupPricingAcrossPlatforms(cache, groupID, platform, strings.ToLower(stripped))
 	}
-	return true
+	return nil
 }
 
 // ReplaceModelInBody 替换请求体 JSON 中的 model 字段。

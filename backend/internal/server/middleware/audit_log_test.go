@@ -40,6 +40,40 @@ type auditCaptureRepository struct {
 	logs []*service.AuditLog
 }
 
+func TestTeamDepositReviewAuditOmitsCredentials(t *testing.T) {
+	repository := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repository, nil)
+	audit.Start()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 17})
+		c.Set(string(ContextKeyUserRole), "admin")
+		c.Next()
+	}, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	const route = "/api/v1/admin/users/:id/team-deposit-review"
+	router.GET(route, func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.POST(route, func(c *gin.Context) {
+		SetAuditAction(c, "admin.users.team_deposit_review.approve")
+		c.Status(http.StatusOK)
+	})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/v1/admin/users/77/team-deposit-review",
+			strings.NewReader(`{"reason":"case","verification":{"password":"secret-pw","code":"123456"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	audit.Stop()
+	require.Len(t, repository.logs, 2)
+	actions := []string{}
+	for _, entry := range repository.logs {
+		actions = append(actions, entry.Action)
+		require.NotContains(t, entry.RequestBody, "secret-pw")
+		require.NotContains(t, entry.RequestBody, "123456")
+		require.NotContains(t, entry.RequestBody, "case")
+	}
+	require.ElementsMatch(t, []string{"admin.users.team_deposit_review.read", "admin.users.team_deposit_review.approve"}, actions)
+}
+
 func TestUserQuickEnableUsesUserManagementAudit(t *testing.T) {
 	repository := &auditCaptureRepository{}
 	auditService := service.NewAuditLogService(repository, nil)
@@ -409,4 +443,38 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "admin.users.read", logs[0].Action)
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
+}
+
+func TestEmailCodeAuditOmitsTargetsAndUsesTrustedIP(t *testing.T) {
+	repo := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repo, nil)
+	audit.Start()
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	for route := range emailCodeAuditRoutes {
+		path := strings.TrimPrefix(route, "POST ")
+		router.POST(path, func(c *gin.Context) {
+			c.Set(ContextKeyAuthEmail, "actor@example.org")
+			SetAuditExtra(c, map[string]any{"source": "recovery", "result": "blocked", "reason_code": "site_burst", "degraded": true})
+			c.Status(http.StatusOK)
+		})
+		request := httptest.NewRequest(http.MethodPost, path+"?email=hidden@example.org", strings.NewReader(`{"email":"target@example.org","code":"123456"}`))
+		request.RemoteAddr = "192.0.2.1:1234"
+		request.Header.Set("X-Forwarded-For", "203.0.113.1")
+		request.Header.Set("Authorization", "Bearer mock-credential")
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	audit.Stop()
+	require.Len(t, repo.logs, 6)
+	for _, entry := range repo.logs {
+		require.Equal(t, "192.0.2.1", entry.ClientIP)
+		require.Empty(t, entry.ActorEmail)
+		require.Empty(t, entry.CredentialMasked)
+		require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+		require.NotContains(t, entry.Extra, "query")
+		require.Equal(t, "site_burst", entry.Extra["reason_code"])
+		require.Equal(t, true, entry.Extra["degraded"])
+	}
 }

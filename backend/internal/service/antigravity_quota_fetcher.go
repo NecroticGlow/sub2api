@@ -125,7 +125,7 @@ func (f *AntigravityQuotaFetcher) fetchSubscriptionTier(ctx context.Context, cli
 	return raw, normalized, loadResp
 }
 
-// normalizeTier 将原始 tier 字符串归一化为 FREE/PRO/ULTRA/UNKNOWN
+// normalizeTier 将原始 tier 字符串归一化为 FREE/PLUS/PRO/ULTRA/UNKNOWN
 func normalizeTier(raw string) string {
 	if raw == "" {
 		return ""
@@ -136,6 +136,8 @@ func normalizeTier(raw string) string {
 		return "ULTRA"
 	case strings.Contains(lower, "pro"):
 		return "PRO"
+	case strings.Contains(lower, "plus"):
+		return "PLUS"
 	case strings.Contains(lower, "free"):
 		return "FREE"
 	default:
@@ -236,7 +238,7 @@ func antigravityQuotaResetTime(quota *antigravity.ModelQuotaInfo) string {
 
 // GetProxyURL 获取账户的代理 URL
 func (f *AntigravityQuotaFetcher) GetProxyURL(ctx context.Context, account *Account) string {
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		raw, err := resolveInitialProxy(ctx, account, f.proxyRepo)
 		if err != nil {
 			return blockedInitialProxyURL

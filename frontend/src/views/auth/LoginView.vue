@@ -100,7 +100,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="authActionDisabled || (turnstileEnabled && !turnstileToken)"
+          :disabled="authActionDisabled"
           class="btn btn-primary w-full"
         >
           <svg
@@ -207,7 +207,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
-          to="/register"
+          :to="appRedirect ? { path: '/register', query: { redirect: appRedirect } } : '/register'"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signUp') }}
@@ -230,6 +230,7 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { registrationRedirect } from '@/utils/embedded-url'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
@@ -265,6 +266,7 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 // ==================== Router & Stores ====================
 
 const router = useRouter()
+const appRedirect = computed(() => registrationRedirect(router.currentRoute?.value?.query?.redirect))
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
@@ -559,11 +561,8 @@ function validateForm(): boolean {
     isValid = false
   }
 
-  // Turnstile validation
-  if (turnstileEnabled.value && !turnstileToken.value) {
-    errors.turnstile = t('auth.completeVerification')
-    isValid = false
-  }
+  // Turnstile 不再前端硬拦截：组件加载失败/未完成时也允许提交（token 有则带、无则空），
+  // 由后端裁决——累计充值达标账号可豁免，未达标时后端返回校验失败并沿用现有错误提示。
 
   return isValid
 }

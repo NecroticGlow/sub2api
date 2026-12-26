@@ -1,50 +1,162 @@
 <template>
-<AppLayout><div class="collaboration-page space-y-6">
- <UserPageHeader :title="t('companySites.title')" :description="t('companySites.description')"><template #actions><button class="btn btn-secondary" :disabled="busy" @click="load">{{t('common.refresh')}}</button></template></UserPageHeader>
- <p v-if="error" role="alert" class="rounded-xl bg-red-50 p-4 text-red-700 dark:bg-red-950">{{error}}</p>
- <form v-if="!site" class="card space-y-4 p-6" @submit.prevent="create"><label class="block">{{t('companySites.name')}}<input v-model="name" required maxlength="100" class="input mt-2 w-full"/></label><button class="btn btn-primary" :disabled="busy">{{t('companySites.apply')}}</button></form>
- <template v-else>
- <div class="card flex flex-wrap items-center justify-between gap-4 p-5"><div><h2 class="font-semibold">{{site.site_name}}</h2><p class="text-sm text-gray-500">{{t(`companySites.status.${site.status}`)}}</p></div><router-link class="btn btn-secondary" to="/teams">{{t('teams.title')}}</router-link></div>
- <ConsoleTabs id="subsite-console" v-model="tab" :label="t('companySites.title')" :items="tabs"/>
- <form v-if="tab==='brand'" class="card grid gap-4 p-6 sm:grid-cols-2" @submit.prevent="saveBrand">
-  <label>{{t('companySites.name')}}<input v-model="site.site_name" required maxlength="100" class="input mt-2 w-full"/></label>
-  <label>{{t('companySites.subtitle')}}<input v-model="site.site_subtitle" maxlength="200" class="input mt-2 w-full"/></label>
-  <label>{{t('companySites.logo')}}<input v-model="site.logo_url" type="url" class="input mt-2 w-full" placeholder="https://"/></label>
-  <label>{{t('companySites.contact')}}<input v-model="site.contact_url" type="url" class="input mt-2 w-full" placeholder="https://"/></label>
-  <label class="sm:col-span-2">{{t('companySites.footer')}}<input v-model="site.footer_text" maxlength="500" class="input mt-2 w-full"/></label>
-  <button class="btn btn-primary sm:col-span-2" :disabled="busy">{{t('common.save')}}</button>
- </form>
- <section v-if="tab==='domains'" class="card space-y-5 p-6">
-  <form class="flex flex-wrap gap-3" @submit.prevent="addDomain"><input v-model="domain" required class="input min-w-0 flex-1" placeholder="ai.example.com" :aria-label="t('companySites.domain')"/><button class="btn btn-primary" :disabled="busy">{{t('companySites.addDomain')}}</button></form>
-  <div v-if="receipt" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-800"><p>{{t('companySites.dnsHint')}}</p><code class="mt-2 block break-all">_sub2api-verification.{{receipt.domain}} TXT {{receipt.verification_token}}</code></div>
-  <ul class="space-y-3"><li v-for="d in domains" :key="d.id" class="flex flex-wrap items-center justify-between gap-3 border-b pb-3"><div><span class="font-medium">{{d.domain}}</span><p class="text-xs text-gray-500">{{d.status}}</p></div><button class="btn btn-secondary" :disabled="busy||d.status==='revoked'" @click="verify(d.id)">{{t('companySites.verify')}}</button></li></ul>
-  <SubsiteDomainGuidePanel variant="provider-steps" :provider="provider" :domain="domain||domains[0]?.domain||'ai.example.com'" cname-target="" @select-provider="provider=$event"/>
-  <p class="text-sm text-gray-500">{{t('companySites.tlsHint')}}</p>
- </section>
- <section v-if="tab==='groups'" class="card space-y-4 p-6"><p class="text-sm text-gray-500">{{t('companySites.pricingHint')}}</p><form v-for="g in groups" :key="g.group_id" class="grid items-end gap-3 border-b pb-4 sm:grid-cols-4" @submit.prevent="saveGroup(g)"><label>{{g.group_name}}<input v-model="g.display_name" class="input mt-2 w-full"/></label><p>{{t('companySites.purchase')}} {{g.purchase_multiplier}}×</p><label>{{t('companySites.sale')}}<input v-model.number="g.sell_multiplier" type="number" :min="g.purchase_multiplier" max="100" step="0.000001" class="input mt-2 w-full"/></label><div class="flex items-center gap-3"><input v-model="g.enabled" type="checkbox" :aria-label="t('companySites.enabled')"/><button class="btn btn-primary" :disabled="busy">{{t('common.save')}}</button></div></form></section>
- <section v-if="tab==='customers'" class="card overflow-x-auto p-5"><table class="w-full text-left text-sm"><thead><tr><th>{{t('companySites.customer')}}</th><th>{{t('companySites.balance')}}</th><th>{{t('common.status')}}</th></tr></thead><tbody><tr v-for="u in customers" :key="u.id" class="border-t"><td class="py-3">{{u.username||u.email}}</td><td>{{formatTeamUsd(u.balance)}}</td><td>{{u.status}}</td></tr></tbody></table></section>
- <section v-if="tab==='ledger'" class="space-y-4"><div class="grid gap-4 sm:grid-cols-3"><div v-for="key in ['commission','pending','settled'] as const" :key="key" class="card p-5"><p>{{t(`companySites.${key}`)}}</p><strong class="mt-2 block text-2xl">{{formatTeamUsd(ledger?.totals[key])}}</strong></div></div><div class="card overflow-x-auto p-5"><p class="mb-4 text-sm text-gray-500">{{t('companySites.settlementHint')}}</p><table class="w-full text-left text-sm"><thead><tr><th>{{t('companySites.customer')}}</th><th>{{t('companySites.spend')}}</th><th>{{t('companySites.purchase')}}</th><th>{{t('companySites.commission')}}</th></tr></thead><tbody><tr v-for="entry in ledger?.entries" :key="entry.id" class="border-t"><td class="py-3">#{{entry.user_id}}</td><td>{{formatTeamUsd(entry.actual_cost)}}</td><td>{{formatTeamUsd(entry.purchase_amount)}}</td><td>{{formatTeamUsd(entry.commission_amount)}}</td></tr></tbody></table></div></section>
- </template>
-</div></AppLayout>
+  <SubsitePage v-bind="page" section="settings" :description="t(page.site ? 'companySites.settingsHint' : 'companySites.description')" @refresh="refresh">
+    <template v-if="page.site">
+      <section class="card grid gap-5 p-6 sm:grid-cols-3">
+        <div class="min-w-0">
+          <p class="text-sm text-muted">{{ t('companySites.name') }} · #{{ page.site.id }}</p>
+          <h2 class="mt-2 break-words text-xl font-semibold text-highlighted">{{ page.site.site_name }}</h2>
+          <p class="break-words text-sm text-muted">{{ page.site.site_subtitle }}</p>
+        </div>
+        <div>
+          <p class="mb-2 text-sm text-muted">{{ t('common.status') }}</p>
+          <span class="badge" :class="page.site.status === 'active' ? 'badge-success' : 'badge-warning'">
+            {{ t(`companySites.status.${page.site.status}`) }}
+          </span>
+          <p v-if="['charged', 'refunded'].includes(page.site.opening_fee_status)" class="mt-2 text-sm tabular-nums text-muted">
+            {{ t(`companySites.feeStatus.${page.site.opening_fee_status}`) }} · {{ formatTeamUsd(page.site.opening_fee_amount) }}
+          </p>
+        </div>
+        <div>
+          <p class="mb-2 text-sm text-muted">{{ t('companySites.domains') }}</p>
+          <p class="break-all font-medium">{{ domainSummary || t('companySites.opening.previewAddressPending') }}</p>
+        </div>
+      </section>
+
+      <form v-if="brand" class="card" @submit.prevent="saveBrand">
+        <h2 class="card-header font-semibold text-highlighted">{{ t('companySites.brand') }}</h2>
+        <fieldset class="card-body grid gap-5 sm:grid-cols-2" :disabled="page.busy || closed">
+          <label class="input-label">{{ t('companySites.name') }}
+            <input v-model="brand.site_name" required maxlength="100" class="input mt-2" />
+            <span v-if="!brand.site_name.trim()" class="input-error-text">{{ t('companySites.opening.invalidName') }}</span>
+          </label>
+          <label class="input-label">{{ t('companySites.subtitle') }}
+            <input v-model="brand.site_subtitle" maxlength="200" class="input mt-2" />
+          </label>
+          <SubsiteLogoField v-model="brand.logo_url" v-model:invalid="invalidLogo" />
+          <div class="space-y-4">
+            <label class="input-label">{{ t('companySites.contact') }}
+              <input v-model.trim="brand.contact_url" type="url" class="input mt-2" />
+              <span v-if="!validBrandUrl(brand.contact_url)" class="input-error-text">{{ t('companySites.invalidContact') }}</span>
+            </label>
+            <label class="input-label">{{ t('companySites.footer') }}
+              <input v-model="brand.footer_text" maxlength="500" class="input mt-2" />
+            </label>
+          </div>
+          <div class="flex justify-end sm:col-span-2">
+            <button class="btn btn-primary" :disabled="!brand.site_name.trim() || invalidLogo || !validBrandUrl(brand.contact_url)">{{ t('common.save') }}</button>
+          </div>
+        </fieldset>
+      </form>
+
+      <section class="card">
+        <h2 class="card-header font-semibold text-highlighted">{{ t('companySites.domains') }}</h2>
+        <div class="card-body space-y-5">
+          <form class="flex flex-wrap items-start gap-3" @submit.prevent="addDomain">
+            <div class="min-w-48 flex-1">
+              <input v-model.trim="domain" required class="input" :placeholder="t('companySites.domainExample')" :aria-label="t('companySites.domain')" />
+              <p v-if="domain && !validDomain(domain)" class="input-error-text">{{ t('companySites.opening.invalidDomain') }}</p>
+            </div>
+            <button class="btn btn-primary" :disabled="page.busy || closed || !validDomain(domain)">{{ t('companySites.addDomain') }}</button>
+          </form>
+          <div v-if="receipt?.verification_token" role="status" class="rounded-xl bg-elevated p-4 text-sm">
+            <p>{{ t('companySites.dnsHint') }}</p>
+            <code class="mt-2 block break-all">_sub2api-verification.{{ receipt.domain }} TXT {{ receipt.verification_token }}</code>
+          </div>
+          <ul v-if="domains.length" class="divide-y divide-gray-100 dark:divide-dark-700">
+            <li v-for="item in domains" :key="item.id" class="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div>
+                <p class="break-all font-medium">{{ item.domain }}</p>
+                <p class="mt-1 text-xs text-muted">{{ t(item.kind === 'platform' ? 'companySites.opening.domainPlatform' : 'companySites.opening.domainCustom') }}</p>
+              </div>
+              <div class="flex items-center gap-3">
+                <span class="badge" :class="['verified', 'active'].includes(item.status) ? 'badge-success' : 'badge-gray'">{{ t(`companySites.domainStatus.${item.status}`) }}</span>
+                <button class="btn btn-secondary" :disabled="page.busy || closed || item.status === 'revoked'" @click="verify(item.id)">{{ t('companySites.verify') }}</button>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="rounded-xl bg-elevated p-4 text-center text-sm text-muted">{{ t('companySites.noDomains') }}</p>
+          <SubsiteDomainGuidePanel variant="provider-steps" :provider="provider" :domain="domain || receipt?.domain || domains[0]?.domain || t('companySites.domainExample')"
+            cname-target="" @select-provider="provider = $event" />
+          <p class="text-sm text-muted">{{ t('companySites.tlsHint') }}</p>
+        </div>
+      </section>
+    </template>
+    <SubsiteOpeningForm v-else-if="config?.enabled" v-model:busy="page.busy" :config="config" @opened="opened" />
+    <div v-else class="card"><EmptyState :title="t('companySites.opening.unavailable')" /></div>
+  </SubsitePage>
 </template>
+
 <script setup lang="ts">
-import {computed,onMounted,ref} from 'vue'
-import {useI18n} from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
-import UserPageHeader from '@/components/user/UserPageHeader.vue'
-import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores'
+import { subsitesAPI, type SubsiteBrand, type SubsiteDomain, type SubsiteOpeningConfig, type SubsiteOpeningResult } from '@/api/subsites'
+import { formatTeamUsd } from '@/utils/teamFormat'
+import EmptyState from '@/components/common/EmptyState.vue'
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
-import {subsitesAPI,type Subsite,type SubsiteDomain,type SubsiteGroup,type SubsiteCustomer,type SubsiteLedger} from '@/api/subsites'
-import {extractTeamErrorMessage,formatTeamUsd} from '@/utils/teamFormat'
-const {t}=useI18n();const site=ref<Subsite|null>(null);const tab=ref('brand');const name=ref('');const domain=ref('');const busy=ref(false);const error=ref('');const domains=ref<SubsiteDomain[]>([]);const groups=ref<SubsiteGroup[]>([]);const customers=ref<SubsiteCustomer[]>([]);const ledger=ref<SubsiteLedger|null>(null);const receipt=ref<SubsiteDomain|null>(null);const provider=ref<'cloudflare'|'aliyun'|'dnspod'|'other'>('other')
-const tabs=computed(()=>['brand','domains','groups','customers','ledger'].map(key=>({key,label:t(`companySites.${key}`)})))
-async function action(fn:()=>Promise<unknown>){if(busy.value)return;busy.value=true;error.value='';try{await fn()}catch(e){error.value=extractTeamErrorMessage(e,t('common.error'))}finally{busy.value=false}}
-async function refresh(){const rows=await subsitesAPI.list();site.value=rows[0]??null;if(site.value){const id=site.value.id;const results=await Promise.all([subsitesAPI.domains(id),subsitesAPI.groups(id),subsitesAPI.customers(id),subsitesAPI.ledger(id)]);[domains.value,groups.value,customers.value,ledger.value]=results}}
-const load=()=>action(refresh)
-const create=()=>action(async()=>{await subsitesAPI.create(name.value);await refresh()})
-const saveBrand=()=>action(async()=>{if(site.value)await subsitesAPI.brand(site.value.id,site.value)})
-const addDomain=()=>action(async()=>{if(!site.value)return;receipt.value=await subsitesAPI.addDomain(site.value.id,domain.value);domains.value=await subsitesAPI.domains(site.value.id)})
-const verify=(id:number)=>action(async()=>{if(!site.value)return;await subsitesAPI.verify(site.value.id,id);domains.value=await subsitesAPI.domains(site.value.id)})
-const saveGroup=(g:SubsiteGroup)=>action(async()=>{if(site.value)await subsitesAPI.saveGroup(site.value.id,g)})
-onMounted(load)
+import SubsiteLogoField from '@/components/user/subsite/SubsiteLogoField.vue'
+import SubsiteOpeningForm from '@/components/user/subsite/SubsiteOpeningForm.vue'
+import SubsitePage from '@/components/user/subsite/SubsitePage.vue'
+import { useSubsitePage } from '@/components/user/subsite/useSubsitePage'
+import { validBrandUrl, validDomain } from '@/components/user/subsite/validation'
+
+const { t } = useI18n()
+const app = useAppStore()
+const config = ref<SubsiteOpeningConfig>()
+const brand = ref<SubsiteBrand>()
+const invalidLogo = ref(false)
+const domains = ref<SubsiteDomain[]>([])
+const domain = ref('')
+const provider = ref<'cloudflare' | 'aliyun' | 'dnspod' | 'other'>('other')
+const receipt = ref<SubsiteDomain>()
+const domainSummary = computed(() => domains.value.filter(item => item.status !== 'revoked').map(item => item.domain).join(', '))
+const { page, refresh, action } = useSubsitePage(async site => {
+  if (site) {
+    brand.value = brandFields(site)
+    domains.value = await subsitesAPI.domains(site.id)
+    if (!domains.value.some(item => item.id === receipt.value?.id && item.status === 'pending')) receipt.value = undefined
+  } else {
+    const [opening] = await Promise.all([subsitesAPI.openingConfig(), app.fetchPublicSettings()])
+    config.value = opening
+  }
+})
+const closed = computed(() => page.site?.status === 'closed')
+
+function brandFields({ site_name, site_subtitle, logo_url, contact_url, footer_text }: SubsiteBrand) {
+  return { site_name, site_subtitle, logo_url, contact_url, footer_text }
+}
+
+function opened(result: SubsiteOpeningResult) {
+  page.site = result.site
+  brand.value = brandFields(result.site)
+  domains.value = result.domain ? [result.domain] : []
+  receipt.value = result.domain
+  app.showSuccess(t('companySites.opening.submitted'))
+}
+
+function saveBrand() {
+  if (!brand.value || !page.site) return
+  const data = { ...brand.value, site_name: brand.value.site_name.trim() }
+  action(async id => {
+    await subsitesAPI.brand(id, data)
+    if (page.site) Object.assign(page.site, data)
+  })
+}
+
+function addDomain() {
+  if (!validDomain(domain.value)) return
+  action(async id => {
+    receipt.value = await subsitesAPI.addDomain(id, domain.value)
+    domain.value = ''
+    domains.value = await subsitesAPI.domains(id)
+  })
+}
+
+function verify(domainId: number) {
+  action(async id => {
+    await subsitesAPI.verify(id, domainId)
+    if (receipt.value?.id === domainId) receipt.value = undefined
+    domains.value = await subsitesAPI.domains(id)
+  })
+}
 </script>

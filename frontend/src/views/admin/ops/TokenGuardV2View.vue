@@ -1,20 +1,17 @@
 <template>
   <AppLayout>
     <div class="guard-v2">
-      <SmartOpsNav />
-      <header class="page-heading">
-        <div>
-          <p class="eyebrow">{{ t('accountOps.smartTitle') }}</p>
-          <h2 class="flex items-center gap-2"><Icon name="credentialOps" size="lg" class="shrink-0" aria-hidden="true" />{{ t('tokenGuardV2.title') }}</h2>
-          <p class="subtitle">{{ t('tokenGuardV2.description') }}</p>
-        </div>
-        <div class="flex flex-wrap gap-2">
+      <SmartOpsPageHeader class="mb-5" :title="t('tokenGuardV2.title')" :description="t('tokenGuardV2.description')">
+        <template #icon>
+          <Icon name="credentialOps" size="lg" class="shrink-0" aria-hidden="true" />
+        </template>
+        <template #actions>
           <button class="btn btn-secondary inline-flex items-center gap-2" :disabled="loading || mutationBusy" @click="load()">
             <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />{{ t('tokenGuardV2.refresh') }}
           </button>
           <button class="btn btn-primary" :disabled="!encryptionReady || mutationBusy" @click="openCreate">{{ t('tokenGuardV2.addAccount') }}</button>
-        </div>
-      </header>
+        </template>
+      </SmartOpsPageHeader>
 
       <p v-if="error && !editorOpen" role="alert" class="error-banner">{{ error }}</p>
       <p v-if="notice" role="status" class="success-banner">{{ notice }}</p>
@@ -188,7 +185,9 @@
             <select id="token-guard-v2-proxy" v-model="proxyChoice" :disabled="editorEngine === 'session_studio'" class="input w-full">
               <option value="account">{{ t('tokenGuardV2.accountProxyDefault') }}</option>
               <option value="mihomo">{{ t('tokenGuardV2.mihomoManagedPool') }}</option>
-              <option v-for="proxy in proxies" :key="proxy.id" :value="`proxy:${proxy.id}`">{{ proxyOptionLabel(proxy) }}</option>
+              <option v-for="proxy in proxies" :key="proxy.id" :value="`proxy:${proxy.id}`" :disabled="assignedElsewhere(proxy)">
+                {{ proxyOptionLabel(proxy) }}{{ assignedElsewhere(proxy) ? ' · ' + t('admin.accounts.ipv6Assigned') : '' }}
+              </option>
             </select>
             <small class="field-hint">{{ t('tokenGuardV2.loginProxyHint') }}</small>
           </label>
@@ -208,7 +207,7 @@
         </form>
         <template #footer>
           <button type="button" class="btn btn-secondary" :disabled="mutationBusy" @click="closeEditor">{{ t('tokenGuardV2.cancel') }}</button>
-          <button type="submit" form="token-guard-v2-editor" class="btn btn-primary" :disabled="mutationBusy || !draft.account_id || !encryptionReady">{{ saving ? t('tokenGuardV2.saving') : t('tokenGuardV2.save') }}</button>
+          <button type="submit" form="token-guard-v2-editor" class="btn btn-primary" :disabled="mutationBusy || !draft.account_id || !encryptionReady || assignedProxySelected">{{ saving ? t('tokenGuardV2.saving') : t('tokenGuardV2.save') }}</button>
         </template>
       </BaseDialog>
     </div>
@@ -223,13 +222,14 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import CredentialEncryptionSetup from '@/components/account/CredentialEncryptionSetup.vue'
 import OpenAITOTPDialog from '@/components/account/OpenAITOTPDialog.vue'
-import SmartOpsNav from '@/components/admin/operations/SmartOpsNav.vue'
+import SmartOpsPageHeader from '@/components/admin/operations/SmartOpsPageHeader.vue'
 import OpenAIReloginSettings from '@/components/admin/operations/OpenAIReloginSettings.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { BaseDialog, Pagination } from '@/components/common'
 import { list as listAccounts } from '@/api/admin/accounts'
 import { getByPlatform as listGroups } from '@/api/admin/groups'
 import { getAllWithCount as listProxies } from '@/api/admin/proxies'
+import { formatProxyAddress } from '@/utils/proxyUrl'
 import { openAIPlanTypeLabel } from '@/utils/planType'
 import type { AccountListItem, AdminGroup, Proxy } from '@/types'
 import {
@@ -413,7 +413,11 @@ const proxyChoice = computed({
     draft.proxy_id = null
   }
 })
-const proxyOptionLabel = (proxy: Proxy) => `${proxy.protocol.toUpperCase()} · ${proxy.name} · ${proxy.host}:${proxy.port}`
+const proxyOptionLabel = (proxy: Proxy) => `${proxy.protocol.toUpperCase()} · ${proxy.name} · ${formatProxyAddress(proxy)}`
+const accountProxyId = computed(() => candidates.value.find(account => account.id === draft.account_id)?.proxy_id)
+const assignedElsewhere = (proxy: Proxy) => proxy.protocol === 'ipv6' && (proxy.account_count ?? 0) > 0 && proxy.id !== accountProxyId.value
+const assignedProxySelected = computed(() => draft.proxy_source === 'managed_proxy' &&
+  proxies.value.some(proxy => proxy.id === draft.proxy_id && assignedElsewhere(proxy)))
 const proxyLabel = (source: TokenGuardV2ProxySource = 'account', proxyId?: number) => {
   if (source === 'mihomo') return t('tokenGuardV2.mihomoManagedPool')
   if (source !== 'managed_proxy' || !proxyId) return t('tokenGuardV2.accountProxyDefault')
@@ -553,7 +557,7 @@ async function saveRulesConfig() {
 }
 
 async function save() {
-  if (mutationBusy.value || !draft.account_id || !encryptionReady.value) return
+  if (mutationBusy.value || !draft.account_id || !encryptionReady.value || assignedProxySelected.value) return
   invalidateLoad()
   saving.value = true; error.value = ''; notice.value = ''
   try {
@@ -657,10 +661,6 @@ onBeforeUnmount(() => { loadGeneration++; if (timer) clearInterval(timer) })
 
 <style scoped>
 .guard-v2 { @apply w-full min-w-0 text-gray-900 dark:text-gray-100; }
-.page-heading { @apply mb-6 flex flex-wrap items-center justify-between gap-4; }
-.eyebrow { @apply mb-1 text-[11px] font-semibold tracking-widest text-primary-600; }
-.page-heading h2 { @apply text-2xl font-semibold tracking-tight; }
-.subtitle { @apply mt-2 max-w-3xl text-sm leading-6 text-gray-500 dark:text-gray-400; }
 .summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:20px; @apply mb-5; }
 .summary-card,.table-card,.rules-card { @apply overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-900; }
 .summary-card { @apply p-5; }

@@ -53,6 +53,15 @@
         </div>
       </div>
 
+      <label v-if="app === 'codex'" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+        {{ t('keys.ccsImport.codexTransport') }}
+        <select v-model="codexTransport" class="input mt-2" data-testid="ccs-codex-transport">
+          <option value="">{{ t('keys.ccsImport.codexTransportAuto') }}</option>
+          <option value="http">HTTP / SSE</option>
+          <option value="websocket">WebSocket</option>
+        </select>
+      </label>
+
       <div v-if="needsModelLimits" class="space-y-2">
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.ccsImport.agyLimitsHint') }}</p>
         <label class="block text-sm">
@@ -128,6 +137,7 @@ const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 
 const app = ref<CcSwitchApp>('claude')
+const codexTransport = ref<'' | 'http' | 'websocket'>('')
 const providerName = ref('')
 const mainModel = ref('')
 const haikuModel = ref('')
@@ -171,6 +181,7 @@ const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
 
 function resetForm() {
   app.value = props.initialApp || defaultCcSwitchAppForPlatform(platform.value)
+  codexTransport.value = ''
   providerName.value = (props.publicSettings?.site_name || 'sub2api').trim() || 'sub2api'
   mainModel.value = defaultCcSwitchModelForPlatform(platform.value)
   haikuModel.value = ''
@@ -281,7 +292,8 @@ async function handleOpen() {
     usageScript: buildUsageScript(), model: mainModel.value,
     haikuModel: haikuModel.value, sonnetModel: sonnetModel.value, opusModel: opusModel.value,
     fableModel: app.value === 'claude-desktop' ? fableModel.value : undefined,
-    contextWindow: contextWindow.value, maxOutputTokens: maxOutputTokens.value
+    contextWindow: contextWindow.value, maxOutputTokens: maxOutputTokens.value,
+    codexTransport: codexTransport.value || undefined
   })
   try {
     window.open(deeplink, '_self')

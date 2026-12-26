@@ -173,6 +173,10 @@ func (s *gatewayModelsAccountRepoStub) ListModelAvailabilityCandidates(ctx conte
 }
 
 func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
+	return newGatewayModelsHandlerWithChannel(repo, nil, routeRepo...)
+}
+
+func newGatewayModelsHandlerWithChannel(repo service.AccountRepository, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
 	var resolver *service.CompositeRouteResolver
 	if len(routeRepo) > 0 {
 		resolver = service.NewCompositeRouteResolver(routeRepo[0])
@@ -181,7 +185,7 @@ func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ..
 		gatewayService: service.NewGatewayService(
 			repo,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, resolver, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, channels, nil, resolver, nil, nil,
 		),
 	}
 }
@@ -291,7 +295,7 @@ func TestGatewayCodexModels_NonOpenAIGroupsUseMappedModels(t *testing.T) {
 			platform:   service.PlatformAnthropic,
 			model:      "anthropic/claude-sonnet-4-6",
 			efforts:    []string{"low", "medium", "high", "max"},
-			modalities: []string{"text"},
+			modalities: []string{"text", "image"},
 		},
 	}
 
@@ -1825,6 +1829,24 @@ func TestOAuthInitialSelectionMultiGroupCatalogUnion(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &models))
 	require.Len(t, models.Data, 1)
 	require.Equal(t, "gpt-6.1-sol", models.Data[0].ID)
+}
+
+func TestGatewayModelsRejectsInvalidApplicationPrincipal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var principal *service.AppPrincipal
+	for name, value := range map[string]any{"wrong_type": "app", "nil_principal": principal} {
+		t.Run(name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			c.Set("oauth.principal", value)
+
+			(&GatewayHandler{}).multiGroupModels(c, nil)
+
+			require.Equal(t, http.StatusUnauthorized, response.Code)
+			require.Contains(t, response.Body.String(), "invalid_token")
+		})
+	}
 }
 
 func TestNativeCNModelsListDoesNotInventFallbackModels(t *testing.T) {

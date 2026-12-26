@@ -134,13 +134,17 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		t := k.Window5hStart.Add(service.RateLimitWindow5h)
 		out.Reset5hAt = &t
 	}
-	if k.Window1dStart != nil && !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
-		t := k.Window1dStart.Add(service.RateLimitWindow1d)
+	if k.RateLimit1d > 0 || !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
+		t := service.NextAPIKeyDailyReset(time.Now())
 		out.Reset1dAt = &t
 	}
 	if k.Window7dStart != nil && !service.IsWindowExpired(k.Window7dStart, service.RateLimitWindow7d) {
 		t := k.Window7dStart.Add(service.RateLimitWindow7d)
 		out.Reset7dAt = &t
+	}
+	if strings.HasPrefix(k.Key, "app:") || strings.HasPrefix(k.Key, "sk-app.") {
+		out.Key = ""
+		out.PelicanSelfTest = service.IsPelicanSelfKey(k.Key, k.UserID)
 	}
 	if k.TeamID != nil && !strings.HasPrefix(k.Key, "tk_") {
 		out.Key = ""
@@ -238,6 +242,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		ImagePrice1K:                    g.ImagePrice1K,
 		ImagePrice2K:                    g.ImagePrice2K,
 		ImagePrice4K:                    g.ImagePrice4K,
+		ImagePrice8K:                    g.ImagePrice8K,
 		VideoPrice480P:                  g.VideoPrice480P,
 		VideoPrice720P:                  g.VideoPrice720P,
 		VideoPrice1080P:                 g.VideoPrice1080P,
@@ -283,6 +288,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		openCodeGoUsage = state
 	}
 	out := &Account{
+		StreamOnly:              a.StreamOnly,
 		ID:                      a.ID,
 		Name:                    a.Name,
 		Notes:                   a.Notes,
@@ -511,6 +517,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		return nil
 	}
 	return &AccountListItem{
+		StreamOnly:             a.StreamOnly,
 		UpstreamChannelBinding: a.UpstreamChannelBinding,
 		ID:                     a.ID, Name: a.Name, Notes: a.Notes, Platform: a.Platform, Type: a.Type,
 		Credentials: a.Credentials, CredentialsStatus: a.CredentialsStatus, Extra: a.Extra,
