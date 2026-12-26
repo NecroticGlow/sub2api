@@ -105,6 +105,26 @@ function findModelRow(wrapper: ReturnType<typeof mountSelector>, modelId: string
 }
 
 describe('ModelWhitelistSelector', () => {
+  it('keeps media options independent of selection and replaces them only after verified sync', async () => {
+    const wrapper = mountSelector({ accountId: 22, mediaCatalog: ['nano-banana-2.1', 'veo-3.1-lite'] })
+    await wrapper.get('div.cursor-pointer').trigger('click')
+    const ids = () => wrapper.findAll('[data-testid="model-option"]').map(row => row.text().trim())
+    expect(ids()).toEqual(['nano-banana-2.1', 'veo-3.1-lite'])
+    syncUpstreamModels.mockResolvedValueOnce({ models: ['omni-1.2-flash-15s-landscape'], discovery_source: 'upstream' })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(ids()).toEqual(['omni-1.2-flash-15s-landscape'])
+    syncUpstreamModels.mockResolvedValueOnce({ models: ['gpt-fallback'], discovery_source: 'configured_fallback' })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(ids()).toEqual(['omni-1.2-flash-15s-landscape'])
+    await wrapper.setProps({ accountId: 23, mediaCatalog: ['nano-banana-3'] } as any)
+    expect(ids()).toEqual(['nano-banana-3'])
+    const button = wrapper.findAll('button').find(b => b.text().includes('fillRelatedModels'))!
+    await button.trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([['nano-banana-3']])
+  })
+
   it.each(['new_api', 'sub2api'] as const)('fetches %s gateway preview into an editable whitelist and preserves live aliases', async (kind) => {
     syncUpstreamModelsPreview.mockResolvedValue({ models: ['live', 'new'], discovery_source: 'upstream' })
     const credentials = { platform: 'gateway', type: 'gateway', upstream_kind: kind,

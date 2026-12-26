@@ -9,8 +9,8 @@ export type MediaFilter = 'all' | MediaKind
 export function modelMediaKinds(models: string[]): MediaKind[] {
   const kinds = new Set<MediaKind>()
   for (const model of models) {
-    if (/(^|\/)(gpt-image|dall-e|imagen|seedream|gemini-.*image|grok-imagine-(image|edit)|flux|midjourney|mj[-_])/i.test(model)) kinds.add('image')
-    if (/(^|\/)(seedance|doubao-seedance|veo[-.]|kling[-_]|wan[23]|happywan|minimax-h[23]|grok-imagine-video|sora[-_])/i.test(model)) kinds.add('video')
+    if (/(^|\/)(gpt-image|dall-e|imagen|seedream|nano-banana|gemini-flow-|gemini-.*image|grok-imagine-(image|edit)|flux|midjourney|mj[-_])/i.test(model)) kinds.add('image')
+    if (/(^|\/)(seedance|doubao-seedance|omni-1\.2-flash|veo[-.]|kling[-_]|wan[23]|happywan|minimax-h[23]|grok-imagine-video|sora[-_])/i.test(model)) kinds.add('video')
   }
   return [...kinds]
 }

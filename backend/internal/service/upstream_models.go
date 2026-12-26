@@ -343,7 +343,7 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	// Dedicated image/video generators are not Codex agent catalog entries and often
 	// omit context windows in public registries. Keep them out of completeness checks
 	// so they do not mask successful agent-model capability sync.
-	capabilityIDs := capabilitySyncModelIDs(enrichIDs)
+	capabilityIDs := mediaCapabilitySyncIDs(account, capabilitySyncModelIDs(enrichIDs))
 
 	source := "upstream"
 	if upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) {
@@ -473,6 +473,32 @@ func configuredUpstreamModelsForCapabilitySync(account *Account) []string {
 		models = append(models, mappedModel)
 	}
 	return dedupeAndSortModelIDs(models)
+}
+
+// Only declared media accounts may omit Codex token limits and reasoning
+// capabilities for Flow generators. Mixed accounts still validate text models.
+func mediaCapabilitySyncIDs(account *Account, ids []string) []string {
+	if account == nil || account.Platform != PlatformOpenAI {
+		return ids
+	}
+	switch account.Extra["media_generation_kind"] {
+	case "image", "video", "both":
+	default:
+		return ids
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		name := strings.ToLower(codexProviderQualifiedModelID(id))
+		for _, prefix := range []string{
+			"nano-banana-", "gemini-3.0-pro-image", "gemini-3.1-flash-image",
+			"gemini-3.1-flash-lite-image", "gemini-flow-", "omni-1.2-flash",
+			"veo-3.1-", "veo_3_1_",
+		} {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func capabilitySyncModelIDs(modelIDs []string) []string {

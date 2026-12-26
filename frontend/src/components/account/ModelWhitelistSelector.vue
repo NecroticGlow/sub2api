@@ -168,6 +168,7 @@ const props = withDefaults(defineProps<{
   accountId?: number
   syncCredentials?: SyncUpstreamPreviewParams
   showSyncButton?: boolean
+  mediaCatalog?: string[]
 }>(), { showSyncButton: true })
 
 const emit = defineEmits<{
@@ -185,6 +186,8 @@ const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
 const isSyncingUpstream = ref(false)
+const liveMediaCatalog = ref<string[] | null>(null)
+watch(() => props.mediaCatalog, () => { liveMediaCatalog.value = null }, { flush: 'sync' })
 let upstreamSyncVersion = 0
 
 watch(
@@ -200,6 +203,7 @@ watch(
   ],
   () => {
     upstreamSyncVersion += 1
+    liveMediaCatalog.value = null
     isSyncingUpstream.value = false
   },
   { flush: 'sync' }
@@ -238,6 +242,9 @@ const canSyncUpstream = computed(() => {
 })
 
 const availableOptions = computed(() => {
+  if (props.mediaCatalog !== undefined) {
+    return (liveMediaCatalog.value ?? props.mediaCatalog).map(value => ({ value, label: value }))
+  }
   if (normalizedPlatforms.value.length === 0) {
     return allModels
   }
@@ -307,6 +314,11 @@ const handleEnter = () => {
 
 const fillRelated = () => {
   const newModels = [...props.modelValue]
+  if (props.mediaCatalog !== undefined) {
+    const aliases = new Set((props.modelMappings ?? []).map(m => m.from))
+    emit('update:modelValue', [...new Set([...newModels, ...availableOptions.value.map(m => m.value).filter(id => !aliases.has(id))])])
+    return
+  }
   for (const platform of normalizedPlatforms.value) {
     for (const model of getModelsByPlatform(platform)) {
       if (!newModels.includes(model)) {
@@ -356,6 +368,7 @@ const syncUpstreamModels = async () => {
       emit('upstream-synced')
     }
 
+    if (props.mediaCatalog !== undefined) liveMediaCatalog.value = upstreamModels
     const next = reconcileUpstreamModelMapping(upstreamModels, props.modelMappings ?? [])
     const previous = new Map(props.modelValue.map(model => [model, model]))
     for (const { from, to } of props.modelMappings ?? []) previous.set(from, to)

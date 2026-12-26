@@ -473,6 +473,7 @@
 
             <ModelWhitelistSelector
               ref="grokApiKeyWhitelistRef"
+              :media-catalog="savedMediaCatalog"
               v-show="modelRestrictionMode === 'whitelist'"
               v-model="allowedModels"
               v-model:model-mappings="modelMappings"
@@ -4290,6 +4291,16 @@ const supportsDomesticRouteProbe = computed(() => {
   return a?.type === 'apikey' && (a.platform === 'qwen' || isCNProviderPlatform(a.platform))
 })
 const platformChanged = computed(() => editingAccount.value?.platform !== props.account?.platform)
+// A media gateway can speak OpenAI Chat Completions without offering any GPT models.
+const savedMediaCatalog = computed(() => {
+  const account = editingAccount.value
+  if (!account || platformChanged.value || account.platform !== 'openai' ||
+      !['image', 'video', 'both'].includes(String(account.extra?.media_generation_kind))) return undefined
+  const mapping = account.credentials?.model_mapping
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) return []
+  return [...new Set(Object.values(mapping).filter((id): id is string =>
+    typeof id === 'string' && !!id.trim() && !id.includes('*')))]
+})
 const platformOptions = computed(() => {
   const source = props.account
   if (!source) return []
