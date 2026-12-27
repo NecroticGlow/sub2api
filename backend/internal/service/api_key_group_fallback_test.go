@@ -35,6 +35,54 @@ func newAPIKeyFallbackOpenAIService(accounts []Account) *OpenAIGatewayService {
 	}
 }
 
+type keyFallbackGatewayRepo struct {
+	*mockAccountRepoForPlatform
+}
+
+func (r keyFallbackGatewayRepo) ListSchedulableByGroupIDAndPlatforms(_ context.Context, id int64, _ []string) ([]Account, error) {
+	var candidates []Account
+	for _, a := range r.accounts {
+		if a.GroupIDs[0] == id {
+			candidates = append(candidates, a)
+		}
+	}
+	return candidates, nil
+}
+
+func TestGatewayProviderFailoverRespectsAPIKeyFallbackExclusions(t *testing.T) {
+	primary := &Group{ID: 701, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true}
+	backup := &Group{ID: 702, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true}
+	ctx := WithAPIKeyGroupFallbackRouting(t.Context(), &APIKey{
+		GroupID: &primary.ID, Group: primary, FallbackGroupID: &backup.ID, FallbackGroup: backup,
+	})
+	state := enabledTestFailover()
+	ctx = WithRequestFailover(ctx, state)
+	repo := &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{}}
+	for _, group := range []*Group{primary, backup} {
+		account := &Account{
+			ID: group.ID + 1000, GroupIDs: []int64{group.ID}, Platform: PlatformAnthropic,
+			Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+		}
+		repo.accounts = append(repo.accounts, *account)
+		repo.accountsByID[account.ID] = account
+	}
+	svc := &GatewayService{
+		accountRepo: keyFallbackGatewayRepo{repo}, cfg: testConfig(),
+		groupRepo: &mockGroupRepoForGateway{groups: map[int64]*Group{primary.ID: primary, backup.ID: backup}},
+	}
+	excluded := map[int64]struct{}{1701: {}}
+	selection, err := svc.SelectAccountWithLoadAwareness(ctx, &primary.ID, "", "claude-sonnet-4-6", excluded, "", 0)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.EqualValues(t, 1702, selection.Account.ID)
+	require.True(t, selection.UsedAPIKeyFallback)
+	require.Equal(t, backup.ID, state.currentTurn().selection.RoutedGroupID)
+	selection.ReleaseFunc()
+	excluded[1702] = struct{}{}
+	_, err = svc.SelectAccountWithLoadAwareness(ctx, &primary.ID, "", "claude-sonnet-4-6", excluded, "", 0)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+}
+
 func TestAPIKeyGroupFallback_PrimaryAlwaysWins(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	primaryGroupID := int64(51001)

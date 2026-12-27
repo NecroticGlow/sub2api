@@ -833,7 +833,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				return nil, ErrGatewayAccountIdentity
 			}
 		}
-		resp, err = doAccountHTTPUpstream(s.httpUpstream, upstreamReq, proxyURL, account)
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return doAccountHTTPUpstream(s.httpUpstream, req, proxyURL, account)
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
@@ -1431,7 +1433,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				return nil, ErrGatewayAccountIdentity
 			}
 		}
-		resp, err = doAccountHTTPUpstream(s.httpUpstream, upstreamReq, proxyURL, account)
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return doAccountHTTPUpstream(s.httpUpstream, req, proxyURL, account)
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)

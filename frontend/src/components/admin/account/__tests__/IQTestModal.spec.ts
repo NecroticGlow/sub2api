@@ -118,12 +118,12 @@ describe('IQTestModal', () => {
     wrapper.unmount()
   })
 
-  it('does not advertise reasoning options for a model with no known reasoning capability', async () => {
+  it('keeps the full effort ladder and default for a model with no configured reasoning capability', async () => {
     getModelReasoning.mockResolvedValue({ supported_reasoning_levels: [], default_reasoning_level: '' })
     const wrapper = mountModal()
     await flushPromises()
-    expect((wrapper.vm as any).reasoningLevels).toEqual(['none'])
-    expect((wrapper.vm as any).reasoningEffort).toBe('none')
+    expect((wrapper.vm as any).reasoningLevels).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    expect((wrapper.vm as any).reasoningEffort).toBe('medium')
     wrapper.unmount()
   })
 

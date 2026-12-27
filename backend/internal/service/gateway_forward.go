@@ -512,7 +512,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			defer release()
 			req = req.WithContext(upstreamCtx)
 		}
-		return doAccountHTTPUpstreamWithTLS(s.httpUpstream, req, proxyURL, account, tlsProfile)
+		return sendWithFailover(req, account, func(req *http.Request) (*http.Response, error) {
+			return doAccountHTTPUpstreamWithTLS(s.httpUpstream, req, proxyURL, account, tlsProfile)
+		})
 	}
 	var resp *http.Response
 	var recoveryRequest *http.Request

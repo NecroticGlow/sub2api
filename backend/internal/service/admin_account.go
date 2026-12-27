@@ -592,7 +592,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Concurrency:              normalizeAccountConcurrency(input.Platform, input.Type, input.Concurrency),
 		Priority:                 input.Priority,
 		Status:                   StatusActive,
-		Schedulable:              (input.initialAutoSchedule == nil || *input.initialAutoSchedule) && input.InitialAdmissionPlan == nil && input.Type != AccountTypeGateway,
+		Schedulable:              !input.SupplierImport && (input.initialAutoSchedule == nil || *input.initialAutoSchedule) && input.InitialAdmissionPlan == nil && input.Type != AccountTypeGateway,
 		RateLimit429RetryCount:   &rateLimit429RetryCount,
 	}
 	groupSync := input.GroupSyncEnabled != nil && *input.GroupSyncEnabled

@@ -132,6 +132,26 @@ func (s *GatewayService) selectAccountForModelWithEffectiveGroupInGroup(ctx cont
 // metadataUserID: 用于客户端亲和调度，从中提取客户端 ID
 // sub2apiUserID: 系统用户 ID，用于二维亲和调度
 func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
+	selection, _, err := RequestFailoverFromContext(ctx).choose(ctx, failoverChoice{
+		excluded:     excludedIDs,
+		conversation: failoverConversation(groupID, sessionHash),
+		pinned:       geminiCachedContentBoundFromContext(ctx),
+		sessions:     renewedSessionStoreFrom(s.cache),
+		pick: func(ctx context.Context, excluded map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+			selection, err := s.selectWithAPIKeyFallback(ctx, groupID, sessionHash, requestedModel, excluded, metadataUserID, sub2apiUserID)
+			return selection, OpenAIAccountScheduleDecision{}, err
+		},
+		acquire: s.tryAcquireAccountSlot,
+		alternatives: func(ctx context.Context) []Account {
+			return s.failoverAlternatives(ctx, groupID, requestedModel)
+		},
+	})
+	return selection, err
+}
+
+// Each provider choice tries the key's primary group first. Record the routed
+// group before failover saves the choice for a possible session renewal.
+func (s *GatewayService) selectWithAPIKeyFallback(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
 	selection, err := s.selectAccountWithLoadAwareness(ctx, groupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
 	fallbackGroup, fallbackCtx, ok := apiKeyFallbackGroupForSelection(ctx, groupID, err)
 	if !ok {
@@ -143,7 +163,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		"model", requestedModel)
 	fallbackGroupID := fallbackGroup.ID
 	selection, err = s.selectAccountWithLoadAwareness(fallbackCtx, &fallbackGroupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
-	if err == nil {
+	if err == nil && selection != nil && selection.Account != nil {
 		markAPIKeyFallbackSelection(selection, fallbackGroupID)
 		slog.Info("api_key_group_fallback_selected",
 			"primary_group_id", derefGroupID(groupID),
@@ -152,6 +172,26 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 			"model", requestedModel)
 	}
 	return selection, err
+}
+
+// failoverAlternatives lists the accounts that could serve the model. It skips
+// the finer selection rules: a wrong answer only costs or saves one switch.
+func (s *GatewayService) failoverAlternatives(ctx context.Context, groupID *int64, requestedModel string) []Account {
+	ctx, platform, forced, err := s.resolvePlatform(ctx, groupID, nil, requestedModel)
+	if err != nil {
+		return nil
+	}
+	accounts, _, err := s.listSchedulableAccounts(ctx, groupID, platform, forced)
+	if err != nil {
+		return nil
+	}
+	supported := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if requestedModel == "" || s.isModelSupportedByAccountInGroup(ctx, &accounts[i], groupID, requestedModel) {
+			supported = append(supported, accounts[i])
+		}
+	}
+	return supported
 }
 
 func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
@@ -1158,7 +1198,7 @@ func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *i
 	defer func() {
 		if resultErr == nil {
 			accountsResult, resultErr = s.appendGatewayMessagesCandidates(ctx, groupID, platform, accountsResult)
-			accountsResult = filterAPIKeyGroupAccounts(ctx, accountsResult)
+			accountsResult = withoutAvoidedSites(ctx, filterAPIKeyGroupAccounts(ctx, accountsResult))
 			if RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream {
 				filtered := accountsResult[:0]
 				for _, account := range accountsResult {

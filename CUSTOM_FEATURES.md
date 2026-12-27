@@ -1,7 +1,7 @@
 # 自定义功能清单与升级保护
 
-最后核对：2026-12-26。当前源码上游基线：`ranxi2001/sub2api` 正式 tag `v2.32.4`
-（`7a7f5227413ca4802d6cf4843235ec1bfe5251ab`）。源码基线不代表已部署版本。
+最后核对：2026-12-27。当前源码上游基线：`ranxi2001/sub2api` 正式 tag `v2.32.6`
+（`f66f699136666f1439f09d144f1a0226c072ef16`）。源码基线不代表已部署版本。
 维护仓库：`NecroticGlow/sub2api`，发布分支：`main`。
 
 这是后续 AI 和维护者同步源码前必须阅读的清单。代码和测试是实际行为的
@@ -84,6 +84,22 @@ Vision Exp 当前按 V4.1 Flash 档，别名/第三方 slug 映射以测试为�
 - MiMo V2.5/Pro、Qwen3.8-Max、Qwen3.7-Max/Plus 暂不使用，**不新增自定义
   兜底价格**。上游有价格时沿用现有上游定价链路；无价格时保留正常缺价处理，
   不硬编码猜测值、不按零计费。保留模型支持不代表承诺所有模型都内置价格。
+
+## v2.32.6 同步（2026-12-27）
+
+- 合并 v2.32.5 和 v2.32.6。优先调度按模型统计性能，服务商可共享并发。
+  跑付运维和请求失败换服务商沿用上游默认关闭，不替管理员启用。
+- 供应商导入时先禁止调度，保留账号级 429 重试设置和默认值。
+  见 `admin_account.go` 和 `TestSupplierImportPreservesAccountRetryPolicyUntilApproval`。
+- 通用网关在服务商选择中执行 Key 主组与后备组路由，复用同一排除列表。
+  Claude/Gemini 转发保留账号级 429 预算，首字超时包装保留耗尽标记。
+  见 `gateway_scheduling.go`、`request_failover_send.go` 和
+  `TestRequestFailoverPreservesAccount429Budget`，后备组排除列表回归见
+  `TestGatewayProviderFailoverRespectsAPIKeyFallbackExclusions`。AGY 仍走独立代理。
+- 接入推理强度回退和质量测试档位扩展，保留中文知识题、共享历史和 Claude
+  显式 thinking 参数。分站展示使用上游的站内价格，主站保留原有人民币定价。
+- 新增 450、453–458 共 7 份迁移。455 为非专属分组回填分站授权并移除专属
+  分组的分站授权，回滚镜像不能撤销数据库写入。发布前备份并在隔离库验证。
 
 ## v2.32.4 同步（2026-12-26）
 

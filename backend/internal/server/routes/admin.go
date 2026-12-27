@@ -31,6 +31,11 @@ func RegisterAdminRoutes(
 
 	admin := v1.Group("/admin")
 	admin.Use(gin.HandlerFunc(adminAuth))
+	admin.Use(func(c *gin.Context) {
+		if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+			c.Request = c.Request.WithContext(service.WithSupplierActor(c.Request.Context(), subject.UserID))
+		}
+	})
 	// 面板全局按用户限流（默认管理员豁免，可在系统设置中关闭豁免）
 	admin.Use(panelRateLimiter.Global())
 	// 审计中间件挂在认证之后：所有管理面变更类操作 + 敏感读取入审计日志
@@ -40,6 +45,24 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
+	if h.Supplier != nil {
+		admin.GET("/suppliers", h.Supplier.AdminList)
+		admin.GET("/supplier-invite", h.Supplier.AdminInvite)
+		admin.GET("/supplier-board", h.Supplier.AdminBoard)
+		admin.GET("/supplier-settings", h.Supplier.AdminSettings)
+		admin.PUT("/supplier-settings", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminSaveSettings)
+		admin.POST("/supplier-invite/regenerate", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminInvite)
+		admin.POST("/suppliers", h.Supplier.AdminCreate)
+		admin.GET("/suppliers/:id", h.Supplier.AdminGet)
+		admin.PUT("/suppliers/:id", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminUpdate)
+		admin.DELETE("/suppliers/:id", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminDelete)
+		admin.POST("/suppliers/:id/login", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminLogin)
+		admin.PUT("/supplier-accounts/:id/rate", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminRate)
+		admin.GET("/supplier-groups", h.Supplier.AdminGroups)
+		admin.PUT("/supplier-groups/:id", gin.HandlerFunc(stepUpAuth), h.Supplier.AdminGroup)
+		admin.GET("/supplier-accounts/pending", h.Supplier.ReviewQueue)
+		admin.POST("/supplier-accounts/:id/review", gin.HandlerFunc(stepUpAuth), h.Supplier.Review)
+	}
 	registerQQBotAdminRoutes(admin, h)
 	if h.Team != nil {
 		admin.GET("/users/:id/team-deposit-review", middleware.AdminOnly(), h.Team.PersonalTransferReview)
@@ -52,6 +75,9 @@ func RegisterAdminRoutes(
 		admin.GET("/subsites/settings", subsites.Settings)
 		admin.PUT("/subsites/settings", gin.HandlerFunc(stepUpAuth), subsites.SaveSettings)
 		admin.GET("/subsites", subsites.List)
+		admin.GET("/subsites/commissions", h.Subsite.AdminWallet)
+		admin.POST("/subsites/:id/commissions", gin.HandlerFunc(stepUpAuth), h.Subsite.AdjustCommission)
+		admin.PUT("/subsites/:id/upstream", gin.HandlerFunc(stepUpAuth), h.Subsite.ConfigureUpstream)
 		admin.PUT("/subsites/:id/status", gin.HandlerFunc(stepUpAuth), subsites.Status)
 		admin.GET("/subsites/:id/groups", subsites.Groups)
 		admin.PUT("/subsites/:id/groups", gin.HandlerFunc(stepUpAuth), subsites.AuthorizeGroups)
@@ -835,6 +861,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// OpenAI/Codex 响应头超时配置
 		adminSettings.GET("/openai-response-header-timeout", h.Admin.Setting.GetOpenAIResponseHeaderTimeoutSettings)
 		adminSettings.PUT("/openai-response-header-timeout", h.Admin.Setting.UpdateOpenAIResponseHeaderTimeoutSettings)
+		adminSettings.GET("/request-failover", h.Admin.Setting.GetRequestFailoverSettings)
+		adminSettings.PUT("/request-failover", h.Admin.Setting.UpdateRequestFailoverSettings)
 		adminSettings.GET("/openai-websocket-ingress", h.Admin.Setting.GetOpenAIWebSocketIngress)
 		adminSettings.PUT("/openai-websocket-ingress", h.Admin.Setting.UpdateOpenAIWebSocketIngress)
 		adminSettings.GET("/account-performance", h.Admin.Setting.GetAccountPerformanceSettings)
@@ -1153,6 +1181,9 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		h.Admin.Account.SetUpstreamChannelService(h.Admin.Channel.UpstreamChannelService())
 		h.Admin.Account.SetMatureProviderCatalog(h.Admin.Channel)
 		h.Admin.Account.StartPoolJobs()
+		admin.GET("/providers/usage", h.Admin.Account.ProviderUsage)
+		admin.POST("/providers/:id/accounts", h.Admin.Account.AddProviderAccounts)
+		admin.DELETE("/providers/:id/accounts/:account_id", h.Admin.Account.RemoveProviderAccount)
 	}
 	admin.GET("/upstream-channels", h.Admin.Channel.ListUpstreamChannels)
 	admin.POST("/upstream-channels", h.Admin.Channel.MutateUpstreamChannel)
