@@ -88,6 +88,7 @@ type APIKey struct {
 	User                *User
 	Group               *Group
 	FallbackGroup       *Group
+	UsageDiscount       *UsageDiscountGrant `json:"usage_discount,omitempty"`
 	CurrentConcurrency  int
 	ConcurrencyLimit    int // 0 = no additional limit
 
@@ -198,4 +199,10 @@ type APIKeyListFilters struct {
 	// Usage sort bounds are inclusive start / exclusive end, matching the usage column.
 	UsageStartTime time.Time
 	UsageEndTime   time.Time
+}
+
+// UsageDiscountGrant is the currently active personal usage discount.
+type UsageDiscountGrant struct {
+	Rate   float64   `json:"rate"`
+	EndsAt time.Time `json:"ends_at"`
 }

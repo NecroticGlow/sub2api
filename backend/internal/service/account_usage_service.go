@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"sort"
@@ -15,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	httppool "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	openaipkg "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -105,6 +106,11 @@ type apiUsageCache struct {
 	timestamp time.Time
 }
 
+type apiUsageFetchResult struct {
+	response *ClaudeUsageResponse
+	fresh    bool
+}
+
 // windowStatsCache 缓存从本地数据库查询的窗口统计（requests, tokens, cost）
 type windowStatsCache struct {
 	stats     *WindowStats
@@ -126,25 +132,28 @@ type antigravityUsageCache struct {
 }
 
 const (
-	apiCacheTTL         = 3 * time.Minute
-	apiErrorCacheTTL    = 1 * time.Minute        // 负缓存 TTL：429 等错误缓存 1 分钟
-	antigravityErrorTTL = 1 * time.Minute        // Antigravity 错误缓存 TTL（可恢复错误）
-	apiQueryMaxJitter   = 800 * time.Millisecond // 用量查询最大随机延迟
-	windowStatsCacheTTL = 1 * time.Minute
-	openAIProbeCacheTTL = 10 * time.Minute
-	grokProbeRetryTTL   = 1 * time.Minute
-	grokFreeQuotaWindow = 24 * time.Hour
+	apiCacheTTL              = 3 * time.Minute
+	apiErrorCacheTTL         = 1 * time.Minute        // 负缓存 TTL：429 等错误缓存 1 分钟
+	antigravityErrorTTL      = 1 * time.Minute        // Antigravity 错误缓存 TTL（可恢复错误）
+	apiQueryMaxJitter        = 800 * time.Millisecond // 用量查询最大随机延迟
+	windowStatsCacheTTL      = 1 * time.Minute
+	openAIProbeCacheTTL      = 10 * time.Minute
+	openAIForceProbeCooldown = 30 * time.Second
+	grokProbeRetryTTL        = 1 * time.Minute
+	grokFreeQuotaWindow      = 24 * time.Hour
 )
 
 // UsageCache 封装账户使用量相关的缓存
 type UsageCache struct {
-	apiCache          sync.Map           // accountID -> *apiUsageCache
-	windowStatsCache  sync.Map           // windowStatsCacheKey -> *windowStatsCache
-	antigravityCache  sync.Map           // accountID -> *antigravityUsageCache
-	apiFlight         singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
-	antigravityFlight singleflight.Group // 防止同一 Antigravity 账号的并发请求击穿缓存
-	openAIProbeCache  sync.Map           // accountID -> time.Time
-	grokProbeCache    sync.Map           // accountID -> last billing probe attempt
+	apiCache              sync.Map           // accountID -> *apiUsageCache
+	windowStatsCache      sync.Map           // windowStatsCacheKey -> *windowStatsCache
+	antigravityCache      sync.Map           // accountID -> *antigravityUsageCache
+	apiFlight             singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
+	antigravityFlight     singleflight.Group // 防止同一 Antigravity 账号的并发请求击穿缓存
+	openAIProbeMu         sync.Mutex
+	openAIProbeCache      sync.Map // accountID -> time.Time
+	openAIForceProbeCache sync.Map // accountID -> time.Time
+	grokProbeCache        sync.Map // accountID -> last billing probe attempt
 }
 
 // NewUsageCache 创建 UsageCache 实例
@@ -229,7 +238,6 @@ type AICredit struct {
 
 // UsageInfo 账号使用量信息
 type UsageInfo struct {
-	ClaudeResetCredits  *ClaudeResetStatus             `json:"claude_reset_credits"`
 	Source              string                         `json:"source,omitempty"`           // "passive" or "active"
 	UpdatedAt           *time.Time                     `json:"updated_at,omitempty"`       // 更新时间
 	FiveHour            *UsageProgress                 `json:"five_hour"`                  // 5小时窗口
@@ -305,12 +313,7 @@ type ClaudeUsageWindow struct {
 
 // ClaudeUsageResponse Anthropic API返回的usage结构
 type ClaudeUsageResponse struct {
-	CedarEmber        *ClaudeResetProgram `json:"cedar_ember"`
-	SevenDayOpus      ClaudeUsageWindow   `json:"seven_day_opus"`
-	SevenDayOAuthApps ClaudeUsageWindow   `json:"seven_day_oauth_apps"`
-	SevenDayCowork    ClaudeUsageWindow   `json:"seven_day_cowork"`
-	SevenDayOmelette  ClaudeUsageWindow   `json:"seven_day_omelette"`
-	FiveHour          struct {
+	FiveHour struct {
 		Utilization float64 `json:"utilization"`
 		ResetsAt    string  `json:"resets_at"`
 	} `json:"five_hour"`
@@ -338,6 +341,38 @@ type ClaudeUsageResponse struct {
 			Surface json.RawMessage `json:"surface"`
 		} `json:"scope"`
 	} `json:"limits"`
+	fiveHourPresent            bool
+	sevenDayPresent            bool
+	fiveHourUtilizationPresent bool
+	sevenDayUtilizationPresent bool
+}
+
+func (r *ClaudeUsageResponse) UnmarshalJSON(data []byte) error {
+	type responseAlias ClaudeUsageResponse
+	if err := json.Unmarshal(data, (*responseAlias)(r)); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	r.fiveHourPresent = len(fields["five_hour"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["five_hour"]), []byte("null"))
+	r.sevenDayPresent = len(fields["seven_day"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["seven_day"]), []byte("null"))
+	r.fiveHourUtilizationPresent = jsonObjectFieldPresent(fields["five_hour"], "utilization")
+	r.sevenDayUtilizationPresent = jsonObjectFieldPresent(fields["seven_day"], "utilization")
+	return nil
+}
+
+func jsonObjectFieldPresent(raw json.RawMessage, field string) bool {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return false
+	}
+	value, ok := object[field]
+	return ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
 // ClaudeUsageFetchOptions 包含获取 Claude 用量数据所需的所有选项
@@ -358,8 +393,6 @@ type ClaudeUsageFetcher interface {
 
 // AccountUsageService 账号使用量查询服务
 type AccountUsageService struct {
-	claudeTokenProvider     *ClaudeTokenProvider
-	claudeResetIdempotency  *IdempotencyCoordinator
 	listStats               accountListStatsCache
 	accountRepo             AccountRepository
 	usageLogRepo            UsageLogRepository
@@ -461,6 +494,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// 只有oauth类型账号可以通过API获取usage（有profile scope）
 	if account.CanGetUsage() {
 		var apiResp *ClaudeUsageResponse
+		freshResponse := false
 
 		// 1. 检查缓存（成功响应 3 分钟 / 错误响应 1 分钟）
 		if cached, ok := s.cache.apiCache.Load(accountID); ok {
@@ -497,7 +531,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 							return nil, cache.err
 						}
 						if cache.response != nil && age < apiCacheTTL {
-							return cache.response, nil
+							return apiUsageFetchResult{response: cache.response}, nil
 						}
 					}
 				}
@@ -515,12 +549,17 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 					response:  resp,
 					timestamp: time.Now(),
 				})
-				return resp, nil
+				return apiUsageFetchResult{response: resp, fresh: true}, nil
 			})
 			if flightErr != nil {
 				return nil, flightErr
 			}
-			apiResp, _ = result.(*ClaudeUsageResponse)
+			fetchResult, ok := result.(apiUsageFetchResult)
+			if !ok {
+				return nil, fmt.Errorf("unexpected usage fetch result type %T", result)
+			}
+			apiResp = fetchResult.response
+			freshResponse = fetchResult.fresh
 		}
 
 		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
@@ -533,6 +572,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值；
 		// 其中还会在上游明确给出已回落的 7d_oi 用量时撤销窗口耗尽写入的模型级限流。
 		s.syncActiveToPassive(ctx, account, usage)
+		if freshResponse {
+			recoverAnthropicOAuthAccountRateLimit(ctx, s.accountRepo, account, apiResp)
+		}
 
 		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
 		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
@@ -556,6 +598,39 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 
 	// API Key账号不支持usage查询
 	return nil, fmt.Errorf("account type %s does not support usage query", account.Type)
+}
+
+type anthropicOAuthAccountRateLimitRecoveryRepository interface {
+	ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
+}
+
+func recoverAnthropicOAuthAccountRateLimit(ctx context.Context, repo AccountRepository, account *Account, response *ClaudeUsageResponse) bool {
+	if repo == nil || account == nil || response == nil || account.Platform != PlatformAnthropic || account.Type != AccountTypeOAuth ||
+		account.RateLimitedAt == nil || account.RateLimitResetAt == nil || !response.fiveHourPresent || !response.sevenDayPresent ||
+		!response.fiveHourUtilizationPresent || !response.sevenDayUtilizationPresent {
+		return false
+	}
+	if !validRecoveredAnthropicUtilization(response.FiveHour.Utilization) || !validRecoveredAnthropicUtilization(response.SevenDay.Utilization) {
+		return false
+	}
+	recoveryRepo, ok := repo.(anthropicOAuthAccountRateLimitRecoveryRepository)
+	if !ok {
+		return false
+	}
+	cleared, err := recoveryRepo.ClearAnthropicOAuthRateLimitIfObserved(ctx, account.ID, *account.RateLimitedAt, *account.RateLimitResetAt)
+	if err != nil {
+		slog.Warn("anthropic_account_rate_limit_recovery_clear_failed", "account_id", account.ID, "error", err)
+		return false
+	}
+	if cleared {
+		account.RateLimitedAt = nil
+		account.RateLimitResetAt = nil
+	}
+	return cleared
+}
+
+func validRecoveredAnthropicUtilization(utilization float64) bool {
+	return !math.IsNaN(utilization) && !math.IsInf(utilization, 0) && utilization >= 0 && utilization < 100
 }
 
 // GetUsage 获取账号使用量
@@ -674,7 +749,6 @@ func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, acc
 	// 复用 estimateSetupTokenUsage 构建 5h 窗口（OAuth 和 SetupToken 逻辑一致）
 	info := s.estimateSetupTokenUsage(account)
 	info.Source = "passive"
-	info.ClaudeResetCredits = claudeResetSnapshot(account.Extra)
 
 	// 设置采样时间
 	if raw, ok := account.Extra["passive_usage_sampled_at"]; ok {
@@ -754,7 +828,6 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	}
 	accountID := account.ID
 	extraUpdates := make(map[string]any, 4)
-	extraUpdates[claudeResetSnapshotKey] = usage.ClaudeResetCredits
 
 	if usage.FiveHour != nil {
 		extraUpdates["session_window_utilization"] = usage.FiveHour.Utilization / 100
@@ -830,6 +903,9 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			}
 		}
 		if usage.Source != "active" {
+			if force {
+				s.releaseOpenAIForceProbeCooldown(account.ID, now)
+			}
 			// Keep the last observation available, but never turn a failed probe
 			// (or a response without quota data) into a fresh successful read.
 			usage.ErrorCode = errorCodeQuotaRefreshFailed
@@ -911,17 +987,38 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 		return true
 	}
 	forceProbe := len(force) > 0 && force[0]
-	for {
-		cached, loaded := s.cache.openAIProbeCache.LoadOrStore(accountID, now)
-		if !loaded {
-			return true
+	s.cache.openAIProbeMu.Lock()
+	defer s.cache.openAIProbeMu.Unlock()
+
+	if forceProbe {
+		if cached, ok := s.cache.openAIForceProbeCache.Load(accountID); ok {
+			if ts, ok := cached.(time.Time); ok && now.Sub(ts) < openAIForceProbeCooldown {
+				return false
+			}
 		}
-		ts, valid := cached.(time.Time)
-		if !forceProbe && valid && now.Sub(ts) < openAIProbeCacheTTL {
+		s.cache.openAIForceProbeCache.Store(accountID, now)
+		s.cache.openAIProbeCache.Store(accountID, now)
+		return true
+	}
+
+	if cached, ok := s.cache.openAIProbeCache.Load(accountID); ok {
+		if ts, ok := cached.(time.Time); ok && now.Sub(ts) < openAIProbeCacheTTL {
 			return false
 		}
-		if s.cache.openAIProbeCache.CompareAndSwap(accountID, cached, now) {
-			return true
+	}
+	s.cache.openAIProbeCache.Store(accountID, now)
+	return true
+}
+
+func (s *AccountUsageService) releaseOpenAIForceProbeCooldown(accountID int64, probedAt time.Time) {
+	if s == nil || s.cache == nil || accountID <= 0 {
+		return
+	}
+	s.cache.openAIProbeMu.Lock()
+	defer s.cache.openAIProbeMu.Unlock()
+	if cached, ok := s.cache.openAIForceProbeCache.Load(accountID); ok {
+		if ts, ok := cached.(time.Time); ok && ts.Equal(probedAt) {
+			s.cache.openAIForceProbeCache.Delete(accountID)
 		}
 	}
 }
@@ -1004,10 +1101,10 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return s.persistOpenAICodexProbeResponse(account.ID, resp, observed)
+	return s.persistOpenAICodexProbeResponse(ctx, account.ID, resp, observed)
 }
 
-func (s *AccountUsageService) persistOpenAICodexProbeResponse(accountID int64, resp *http.Response, observed *openAIQuotaRecoveryObservation) (map[string]any, error) {
+func (s *AccountUsageService) persistOpenAICodexProbeResponse(ctx context.Context, accountID int64, resp *http.Response, observed *openAIQuotaRecoveryObservation) (map[string]any, error) {
 	updates, err := extractOpenAICodexProbeUpdates(resp)
 	if err != nil {
 		return nil, err
@@ -1018,13 +1115,13 @@ func (s *AccountUsageService) persistOpenAICodexProbeResponse(accountID int64, r
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			observed = nil
 		}
-		s.persistOpenAICodexProbeSnapshot(accountID, updates, observed)
+		s.persistOpenAICodexProbeSnapshot(ctx, accountID, updates, observed)
 		return updates, nil
 	}
 	return nil, nil
 }
 
-func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, updates map[string]any, observed *openAIQuotaRecoveryObservation) {
+func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(ctx context.Context, accountID int64, updates map[string]any, observed *openAIQuotaRecoveryObservation) {
 	if s == nil || s.accountRepo == nil || accountID <= 0 {
 		return
 	}
@@ -1033,9 +1130,12 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, u
 	}
 
 	go func() {
-		updateCtx, updateCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		updateCtx, updateCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer updateCancel()
-		if written, err := persistCodexUsageUpdates(updateCtx, s.accountRepo, accountID, updates); err == nil && written {
+		if err := scopedAccountIDAccess(updateCtx, s.accountRepo, accountID, "accounts.usage.read", true); err != nil {
+			return
+		}
+		if written, err := persistCodexUsageUpdates(updateCtx, s.accountRepo, accountID, updates); err == nil && written && adminaccess.RestrictedFromContext(ctx) == nil {
 			recoverOpenAIQuotaRateLimit(updateCtx, s.accountRepo, observed, updates)
 			notifyOpenAIAutoReset(accountID)
 		}
@@ -1504,12 +1604,6 @@ func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Accou
 	if s.usageLogRepo == nil || usage == nil {
 		return
 	}
-	s.addClaudeWeeklyStats(ctx, account, usage)
-	// 修复：即使 FiveHour 为 nil，也要尝试获取统计数据
-	// 因为 SevenDay/SevenDaySonnet/SevenDayFable 可能需要
-	if usage.FiveHour == nil && usage.SevenDay == nil && usage.SevenDaySonnet == nil && usage.SevenDayFable == nil {
-		return
-	}
 
 	now := time.Now()
 	for _, window := range []struct {
@@ -1700,6 +1794,9 @@ func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration
 }
 
 func (s *AccountUsageService) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountUsageStatsResponse, error) {
+	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "accounts.stats.read", false); err != nil {
+		return nil, err
+	}
 	stats, err := s.usageLogRepo.GetAccountUsageStats(ctx, accountID, startTime, endTime)
 	if err != nil {
 		return nil, fmt.Errorf("get account usage stats failed: %w", err)
@@ -1755,13 +1852,6 @@ func mergeAccountDailyUpstreamErrors(stats *usagestats.AccountUsageStatsResponse
 // 如果有缓存的 Fingerprint，则使用缓存的 User-Agent 等信息
 func (s *AccountUsageService) fetchOAuthUsageRaw(ctx context.Context, account *Account) (*ClaudeUsageResponse, error) {
 	accessToken := account.GetCredential("access_token")
-	if s.claudeTokenProvider != nil {
-		var err error
-		accessToken, err = s.claudeTokenProvider.GetAccessToken(ctx, account)
-		if err != nil {
-			return nil, infraerrors.New(502, "CLAUDE_QUOTA_AUTH_FAILED", "Claude authorization could not be refreshed")
-		}
-	}
 	if accessToken == "" {
 		return nil, fmt.Errorf("no access token available")
 	}
@@ -1834,8 +1924,7 @@ func (s *AccountUsageService) tryClearRecoverableAccountError(ctx context.Contex
 // buildUsageInfo 构建UsageInfo
 func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedAt *time.Time) *UsageInfo {
 	info := &UsageInfo{
-		UpdatedAt:          updatedAt,
-		ClaudeResetCredits: buildClaudeResetStatus(resp.CedarEmber, time.Now()),
+		UpdatedAt: updatedAt,
 	}
 
 	// 5小时窗口 - 始终创建对象（即使 ResetsAt 为空）

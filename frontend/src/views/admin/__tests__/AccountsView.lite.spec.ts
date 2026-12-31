@@ -124,8 +124,10 @@ const AccountStatsModalStub = defineComponent({
   template: '<div data-test="stats-account">{{ show ? account?.name : "" }}</div>'
 })
 
-function mountView(stubActionMenu = true, realUsageCell = false) {
+import { supplierAccounts } from '@/api/supplierAccounts'
+function mountView(stubActionMenu = true, realUsageCell = false, supplier = false) {
   return mount(AccountsView, {
+    props: { supplier },
     attachTo: document.body,
     global: {
       stubs: {
@@ -245,6 +247,35 @@ describe('admin AccountsView lite account list', () => {
     expect(wrapper.find('button[title="admin.accounts.schedulableDisabled"]').exists()).toBe(true)
     expect(listAccounts).toHaveBeenCalledTimes(1)
     expect(getById).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('uses supplier offers, detail and confirmed delete without admin reads', async () => {
+    const row = { ...listRow, schedulable: false, review_status: 'approved', pricing_status: 'awaiting_acceptance', rate_version: 4, supplier_rate_accepted: false }
+    vi.spyOn(supplierAccounts, 'list').mockResolvedValue({ items: [row], total: 1, pages: 1, page: 1, page_size: 20 } as any)
+    vi.spyOn(supplierAccounts, 'detail').mockResolvedValue(fullAccount as any)
+    vi.spyOn(supplierAccounts, 'proxies').mockResolvedValue([])
+    const accept = vi.spyOn(supplierAccounts, 'acceptRate').mockResolvedValue({} as any)
+    const remove = vi.spyOn(supplierAccounts, 'remove').mockResolvedValue({} as any)
+    const wrapper = mountView(true, false, true)
+    await flushPromises()
+    const click = async (key: string) => {
+      await wrapper.findAll('button').find(button => button.text() === key)!.trigger('click')
+      await flushPromises()
+    }
+    expect(wrapper.text()).toContain('supplierPortal.pendingHint')
+    expect(wrapper.get('button[role="switch"]').attributes('disabled')).toBeDefined()
+    await click('supplierPortal.acceptRate')
+    expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id: 42, rate_version: 4 }))
+    await click('common.edit')
+    expect(supplierAccounts.detail).toHaveBeenCalledWith(42)
+    expect(supplierAccounts.proxies).toHaveBeenCalled()
+    await click('common.delete')
+    expect(remove).not.toHaveBeenCalled()
+    wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    expect(remove).toHaveBeenCalledWith(42)
+    for (const read of [listAccounts, getById, getAllGroups, getAllProxies, getPerformance, getBatchTodayStats, getManagementCapabilities]) expect(read).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -518,6 +549,79 @@ describe('admin AccountsView lite account list', () => {
     await vi.advanceTimersByTimeAsync(6000)
     await flushPromises()
     expect(getBatchUsage).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('refreshes OpenAI OAuth usage on auto-refresh without force and isolates forced batch calls', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+
+    const acc1 = {
+      ...listRow,
+      id: 42,
+      platform: 'openai',
+      type: 'oauth',
+      extra: { codex_usage_updated_at: '2026-12-24T00:00:00Z', codex_5h_used_percent: 10 }
+    }
+    const acc2 = {
+      ...listRow,
+      id: 43,
+      name: 'second row',
+      platform: 'openai',
+      type: 'oauth',
+      extra: { codex_usage_updated_at: '2026-12-24T00:00:00Z', codex_5h_used_percent: 20 }
+    }
+    listAccounts.mockResolvedValue({ items: [acc1, acc2], total: 2, page: 1, page_size: 20, pages: 1 })
+    getBatchUsage.mockResolvedValue({
+      usage: {
+        '42': { five_hour: { utilization: 10 }, seven_day: { utilization: 15 } },
+        '43': { five_hour: { utilization: 20 }, seven_day: { utilization: 25 } }
+      },
+      errors: {}
+    })
+
+    const wrapper = mountView(true, true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(getBatchUsage).toHaveBeenCalledTimes(1)
+    expect(getBatchUsage).toHaveBeenCalledWith([42, 43], false)
+
+    // Auto-refresh sees codex_usage_updated_at change on acc1 -> must refetch with force=false, not force=true
+    const nextAcc1 = {
+      ...acc1,
+      updated_at: '2026-12-24T00:05:00Z',
+      extra: { codex_usage_updated_at: '2026-12-24T00:05:00Z', codex_5h_used_percent: 35 }
+    }
+    getBatchUsage.mockResolvedValue({
+      usage: { '42': { five_hour: { utilization: 35 }, seven_day: { utilization: 40 } } },
+      errors: {}
+    })
+    listWithEtag.mockResolvedValue({ notModified: false, etag: 'v2', data: { items: [nextAcc1, acc2], total: 2, pages: 1 } })
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(getBatchUsage).toHaveBeenCalledTimes(2)
+    expect(getBatchUsage).toHaveBeenLastCalledWith([42], false)
+
+    // Mixing a normal and a forced request in the same tick must NOT promote the normal account to force=true
+    getBatchUsage.mockClear()
+    const cells = wrapper.findAllComponents({ name: 'AccountUsageCell' })
+    const queueFn = cells[0].props('requestBatchedUsage') as (account: any, options?: { force?: boolean }) => void
+    const changedAcc1 = { ...nextAcc1, last_used_at: '2026-12-24T00:06:00Z' }
+    queueFn(changedAcc1)
+    queueFn(acc2, { force: true })
+    // Queueing acc2 again without force in the same tick keeps it deduplicated in the forced batch
+    queueFn(acc2)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+
+    expect(getBatchUsage).toHaveBeenCalledTimes(2)
+    expect(getBatchUsage).toHaveBeenCalledWith([42], false)
+    expect(getBatchUsage).toHaveBeenCalledWith([43], true)
     wrapper.unmount()
   })
 

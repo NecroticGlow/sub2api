@@ -46,4 +46,7 @@ func TestAPIKeyAuthModelPolicyRoundtripAndIsolation(t *testing.T) {
 	_, used, err = svc.applyAuthCacheEntry("sk-fixture", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: 40}})
 	require.NoError(t, err)
 	require.False(t, used, "the fork's old v40 snapshot has no 8K group image pricing")
+	_, used, err = svc.applyAuthCacheEntry("sk-fixture", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: 41}})
+	require.NoError(t, err)
+	require.False(t, used, "the fork's old v41 snapshot has no group API formats")
 }

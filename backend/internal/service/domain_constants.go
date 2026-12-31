@@ -282,6 +282,8 @@ const (
 	SettingKeyLoginAgreementUpdatedAt             = "login_agreement_updated_at"            // 条款更新日期（展示用）
 	SettingKeyLoginAgreementDocuments             = "login_agreement_documents"             // 条款文档列表（JSON，Markdown 内容）
 	SettingKeyCyberPolicyUserAllowlist            = "cyber_policy_user_allowlist"           // Platform user IDs with log-only cyber handling
+	SettingKeyRegistrationEmailBlacklist          = "registration_email_blacklist"          // 注册邮箱精确黑名单（JSON 数组，按收件箱身份匹配；不进 SystemSettings，由专用接口读写）
+	SettingKeyFrontendURLAllowlist                = "frontend_url_allowlist"                // 允许生成密码重置链接的前端基础URL白名单（JSON 数组）
 
 	// 邮件服务设置
 	SettingKeySMTPHost      = "smtp_host"      // SMTP服务器地址
@@ -439,6 +441,15 @@ const (
 	SettingKeyTablePageSizeOptions        = "table_page_size_options"       // 表格可选每页条数（JSON 数组）
 	SettingKeyCatfkEnabled                = "catfk_enabled"
 	SettingKeyCatfkShopURL                = "catfk_shop_url"
+	SettingKeyLiandongEnabled             = "liandong_enabled"
+	SettingKeyLiandongDisplayName         = "liandong_display_name"
+	SettingKeyLiandongShopURL             = "liandong_shop_url"
+	SettingKeyLiandongMerchantToken       = "liandong_merchant_token"
+	SettingKeyLiandongMerchantCookie      = "liandong_merchant_cookie"
+	SettingKeyLiandongProxyID             = "liandong_proxy_id"
+	SettingKeyLiandongProxyURL            = "liandong_proxy_url"
+	SettingKeyLiandongGoodsMap            = "liandong_goods_map"
+	SettingKeyLiandongSyncPricing         = "liandong_sync_pricing"
 	SettingKeyCustomMenuItems             = "custom_menu_items" // 自定义菜单项（JSON 数组）
 	SettingKeyCustomEndpoints             = "custom_endpoints"  // 自定义端点列表（JSON 数组）
 
@@ -631,6 +642,8 @@ const (
 
 	// The plaza may publish aggregate performance to its viewers only by explicit opt-in.
 	SettingKeyModelPlazaPerformanceEnabled = "model_plaza_performance_enabled"
+	// SettingKeyModelPlazaScoresEnabled shows bundled independent benchmark scores in V2. On unless "false".
+	SettingKeyModelPlazaScoresEnabled = "model_plaza_scores_enabled"
 
 	// SettingKeyModelPlazaRequireAuth controls whether the Model Plaza page requires a
 	// logged-in user. When false the page is public and anonymous visitors see only
@@ -777,6 +790,8 @@ const (
 	SettingKeyOpenAITTFTMode = "openai_ttft_mode"
 	OpenAITTFTModeSemantic   = "semantic"
 	OpenAITTFTModeVisible    = "visible"
+	// SettingKeyOpenAIPreserveReasoningID 控制 API Key 在 store=false 时是否保留带密文的 reasoning.id。
+	SettingKeyOpenAIPreserveReasoningID = "openai_preserve_reasoning_id"
 	// SettingKeyEnableFingerprintUnification 是否统一 OAuth 账号的 X-Stainless-* 指纹头（默认 true）
 	SettingKeyEnableFingerprintUnification = "enable_fingerprint_unification"
 	// SettingKeyEnableMetadataPassthrough 是否透传客户端原始 metadata.user_id（默认 false）

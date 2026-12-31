@@ -302,6 +302,14 @@ func (s *FailoverState) HandleFailoverError(
 	// 同账号重试不算切换账号，粘性会话仅在实际切换时强制缓存计费。
 	retryCount := s.SameAccountRetryCount[accountID]
 	sameAccountRetry := requestSameAccountRetryAllowed(ctx, failoverErr, retryCount, retryLimit)
+	// Profit vetoes precede dispatch and reselect via RecordProfitVeto even in off mode.
+	mode := service.RetryModeSafe
+	if source, ok := gatewayService.(interface{ GatewayRetryMode(context.Context) string }); ok {
+		mode = source.GatewayRetryMode(ctx)
+	}
+	if !failoverErr.AllowsAutomaticRetry(mode, sameAccountRetry, retryCount) {
+		return FailoverExhausted
+	}
 	if !sameAccountRetry && failoverErr.SameAccountRetryOnly() {
 		return FailoverExhausted
 	}
@@ -460,12 +468,6 @@ func startRequestFailover(c *gin.Context, gateway requestFailoverStarter, maxSwi
 
 type requestFailoverStarter interface {
 	StartRequestFailover(c *gin.Context, options service.RequestFailoverOptions)
-}
-
-// writtenOutputSize 返回已写给客户端的字节数，不含等待期间的心跳。
-// 只发过心跳的请求仍可以换号。
-func writtenOutputSize(c *gin.Context) int {
-	return service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 }
 
 // sleepWithContext 等待指定时长，返回 false 表示 context 已取消。

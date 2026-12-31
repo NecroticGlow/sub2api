@@ -1,7 +1,8 @@
 <template>
   <AppLayout>
-    <QQCommunityNav />
-    <div class="mx-auto max-w-5xl space-y-6">
+    <QQBotWorkspaceLayout :selected-child="activeTab" @select="selectWorkspaceTab">
+
+    <div class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div><h2 class="text-xl font-semibold">{{ t(groupMode ? 'qqbot.workspace.groups' : 'qqbot.basicConfig') }}</h2><p class="mt-1 text-sm text-gray-500">{{ t('qqbot.description') }}</p></div>
         <button class="btn btn-secondary" :disabled="busy || refreshingRuntime" @click="refreshStatus">{{ t('common.refresh') }}</button>
@@ -44,6 +45,7 @@
             <label class="space-y-1">AppID<input v-model.trim="form.app_id" class="input" autocomplete="off" /></label>
             <label class="space-y-1">AppSecret<input v-model="form.app_secret" type="password" class="input" autocomplete="new-password" :placeholder="secretHint(form.app_secret_set)" /><span class="flex gap-2 text-xs"><input v-model="form.clear_app_secret" type="checkbox" />{{ t('qqbot.clearSecret') }}</span></label>
           </div>
+          <QQBotSitePublicURL v-model="form.site_public_url" />
           <label class="flex items-center gap-2"><input v-model="form.sandbox" type="checkbox" />{{ t('qqbot.sandbox') }}</label>
           <div class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800"><span>{{ t('qqbot.webhook') }}</span><code class="mt-1 block break-all select-all">{{ webhookURL }}</code><p class="mt-2 text-gray-500">{{ t('qqbot.eventsHelp') }}</p></div>
         </section>
@@ -175,11 +177,13 @@
       </fieldset></form>
 
     </div>
+    </QQBotWorkspaceLayout>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import QQCommunityNav from '@/components/admin/qqbot/QQCommunityNav.vue'
+import QQBotSitePublicURL from '@/components/admin/qqbot/QQBotSitePublicURL.vue'
+import QQBotWorkspaceLayout from '@/components/admin/qqbot/QQBotWorkspaceLayout.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useQQGroupNames } from '@/composables/useQQGroupNames'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -232,6 +236,12 @@ const categories = computed(() => groupMode.value ? [{ key: 'groups', label: 'qq
 const activeCategory = computed(() => categories.value.find(c => c.tabs.includes(activeTab.value))?.key || categories.value[0]!.key)
 const visibleTabs = computed(() => tabs.filter(tab => categories.value.find(c => c.key === activeCategory.value)?.tabs.includes(tab.key)))
 function selectCategory(key: string) { activeTab.value = categories.value.find(c => c.key === key)!.tabs[0] as SettingsTab }
+function selectWorkspaceTab(key: string) {
+  const tab = resolveTab(key)
+  if (!categories.value.some(category => category.tabs.includes(tab))) return
+  activeTab.value = tab
+  if (route.query.tab !== tab) void router.replace({ query: { ...route.query, tab } })
+}
 watch(activeTab, tab => { if (route && router && route.query.tab !== tab) void router.replace({ query: { ...route.query, tab } }) })
 watch(() => route?.path, async () => { activeTab.value = resolveTab(route?.query.tab); busy.value = true; try { apply(await qqbotAPI.config()) } catch (e) { error.value = message(e) } finally { busy.value = false } })
 watch(() => route?.query.tab, value => { if (value) activeTab.value = resolveTab(value) })

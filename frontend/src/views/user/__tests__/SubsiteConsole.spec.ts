@@ -1,5 +1,6 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import common from '@/i18n/locales/en/common'
@@ -7,11 +8,12 @@ import companySites from '@/i18n/locales/en/companySites'
 import SubsiteConsoleView from '../SubsiteConsoleView.vue'
 import SubsitePricingView from '../SubsitePricingView.vue'
 import SubsiteCustomersView from '../SubsiteCustomersView.vue'
+import SubsiteAnnouncementsView from '../SubsiteAnnouncementsView.vue'
 
 const client = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }))
 const app = vi.hoisted(() => ({ fetchPublicSettings: vi.fn(), cachedPublicSettings: {}, showSuccess: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: client }))
-vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => ({ user: { balance: 25 } }) }))
+vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => ({ user: { id: 41, balance: 25 } }) }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('@/components/CaptchaChallenge.vue', () => ({ default: { template: '<div />', methods: { reset: vi.fn() } } }))
 
@@ -28,6 +30,7 @@ let data: Record<string, unknown>
 
 beforeEach(() => {
   vi.resetAllMocks()
+  localStorage.clear()
   app.cachedPublicSettings = {}
   data = {
     '/my-sites': [site], '/my-sites/opening-config': config, '/my-sites/7/domains': [],
@@ -46,11 +49,11 @@ beforeEach(() => {
 async function render(view: Component) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: { ...common, companySites } } })
   const wrapper = mount(view, {
-    global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub, SubsiteDomainGuidePanel: true } }
+    global: { plugins: [i18n, createPinia()], stubs: { RouterLink: RouterLinkStub, SubsiteDomainGuidePanel: true, Teleport: true } }
   })
   await flushPromises()
-  expect(wrapper.findAllComponents(RouterLinkStub).slice(0, 3).map(link => link.props('to')))
-    .toEqual(['/my-sites', '/my-sites/pricing', '/my-sites/customers'])
+  expect(wrapper.findAllComponents(RouterLinkStub).slice(0, 4).map(link => link.props('to')))
+    .toEqual(['/my-sites', '/my-sites/pricing', '/my-sites/customers', '/my-sites/announcements'])
   return wrapper
 }
 
@@ -175,6 +178,15 @@ describe('Subsite channel pricing', () => {
     expect(client.put).not.toHaveBeenCalled()
   })
 
+  it('saves the customer-facing group name independently from pricing', async () => {
+    const wrapper = await render(SubsitePricingView)
+    const labelInput = wrapper.get('#subsite-display-name-15')
+    await labelInput.setValue('Customer channel')
+    await wrapper.get('tbody button').trigger('click')
+    await flushPromises()
+    expect(client.put).toHaveBeenCalledWith('/my-sites/7/groups', { group_id: 15, display_name: 'Customer channel' })
+  })
+
   it('uses server prices, converts percentages, supports a zero override and deletes it to inherit', async () => {
     const wrapper = await render(SubsitePricingView)
     const global = wrapper.get('form')
@@ -192,15 +204,15 @@ describe('Subsite channel pricing', () => {
     await global.trigger('submit')
     await flushPromises()
     expect(client.put).toHaveBeenCalledWith('/my-sites/7/markup', { markup_rate: 0.123456 })
-    await wrapper.get('tbody button').trigger('click')
-    await wrapper.get('tbody input').setValue('0')
+    await wrapper.get('tbody td:last-child button').trigger('click')
+    await wrapper.get('tbody form input').setValue('0')
     data['/my-sites/7/groups'] = [{ ...group, markup_override: 0, effective_sell_multiplier: 1.2 }]
     await wrapper.get('tbody form').trigger('submit')
     await flushPromises()
     expect(client.put).toHaveBeenLastCalledWith('/my-sites/7/groups', { group_id: 15, markup_override: 0 })
     expect(wrapper.text()).toContain('Override · 0%')
     data['/my-sites/7/groups'] = [group]
-    await wrapper.findAll('tbody button')[1].trigger('click')
+    await wrapper.findAll('tbody td:last-child button')[1].trigger('click')
     await flushPromises()
     expect(client.delete).toHaveBeenCalledWith('/my-sites/7/groups/15')
     expect(wrapper.get('tbody').text()).toContain(companySites.inherited)
@@ -226,6 +238,84 @@ describe('Subsite channel pricing', () => {
     expect(wrapper.text()).toContain(companySites.fixedPrice)
     expect(wrapper.get('form input').attributes('disabled')).toBeDefined()
     expect(wrapper.get('tbody button').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('Subsite announcements', () => {
+  const path = '/my-sites/7/announcements'
+  const fields = { title: 'QQ support', content: 'Weekdays', status: 'active', notify_mode: 'popup', show_in_header: true }
+  const item = { ...fields, id: 42, targeting: { subsite_id: 7 }, created_by: 41 }
+  const list = { items: [item], total: 1, page: 1, pages: 1 }
+
+  it('retains failed edits, publishes to the owner route and refreshes the list', async () => {
+    data[path] = { ...list, items: [], total: 0 }
+    const wrapper = await render(SubsiteAnnouncementsView)
+    expect(wrapper.text()).toContain(companySites.notice.empty)
+    expect(wrapper.get('nav [data-testid="new-feature-badge"]').exists()).toBe(true)
+    await wrapper.get('section button.btn-primary').trigger('click')
+    expect(wrapper.get('form button[type="submit"]').attributes('disabled')).toBeDefined()
+    const title = wrapper.get('input[name="title"]')
+    await title.setValue('分'.repeat(67))
+    expect(wrapper.text()).toContain(companySites.notice.titleLimit)
+    await title.setValue(' QQ support ')
+    await wrapper.get('textarea').setValue(' Weekdays ')
+    for (const check of wrapper.findAll('input[type="checkbox"]')) await check.setValue(true)
+    client.post.mockRejectedValueOnce(new Error('Offline')).mockResolvedValue({ data: item })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(app.showError).toHaveBeenCalledWith('Offline')
+    expect(wrapper.get('textarea').element.value).toBe(' Weekdays ')
+    data[path] = list
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(client.post).toHaveBeenLastCalledWith(path, fields)
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.get('li').text()).toContain(fields.title)
+    expect(client.get).toHaveBeenLastCalledWith(path, { params: { page: 1, page_size: 10 } })
+  })
+
+  it('edits, withdraws and confirms deletion without copying server-owned fields', async () => {
+    data[path] = list
+    const wrapper = await render(SubsiteAnnouncementsView)
+    const button = (text: string) => wrapper.findAll('li button').find(btn => btn.text() === text)!
+    await button('Edit').trigger('click')
+    await wrapper.get('textarea').setValue('Daily')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(client.put).toHaveBeenCalledWith(path + '/42', { ...fields, content: 'Daily' })
+    await button(companySites.notice.archive).trigger('click')
+    await flushPromises()
+    expect(client.put).toHaveBeenLastCalledWith(path + '/42', { ...fields, status: 'archived' })
+    await button('Delete').trigger('click')
+    expect(client.delete).not.toHaveBeenCalled()
+    await wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    expect(client.delete).toHaveBeenCalledWith(path + '/42')
+  })
+
+  it('saves a quiet draft and does not offer a second submission if the reload fails', async () => {
+    data[path] = list
+    const wrapper = await render(SubsiteAnnouncementsView)
+    await wrapper.get('section button.btn-primary').trigger('click')
+    await wrapper.get('input[name="title"]').setValue('Maintenance')
+    await wrapper.get('textarea').setValue('Tonight')
+    data[path] = new Error('Reload failed')
+    client.post.mockResolvedValue({ data: item })
+    await wrapper.findAll('form button').find(btn => btn.text() === companySites.notice.draft)!.trigger('click')
+    await flushPromises()
+    expect(client.post).toHaveBeenCalledWith(path, {
+      title: 'Maintenance', content: 'Tonight', status: 'draft', notify_mode: 'silent', show_in_header: false
+    })
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Reload failed')
+  })
+
+  it('keeps inactive sites read-only', async () => {
+    data['/my-sites'] = [{ ...site, status: 'suspended' }]
+    data[path] = list
+    const wrapper = await render(SubsiteAnnouncementsView)
+    expect(wrapper.text()).toContain(companySites.notice.inactive)
+    expect(wrapper.findAll('section button').map(btn => btn.text())).toEqual([companySites.notice.preview])
   })
 })
 

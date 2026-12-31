@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -126,10 +127,20 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		reason = "invalid_payload"
 		return err
 	}
+	if p.Type == directMessageCreate {
+		if !prepareDirectMessage(c, &p, &e) {
+			return nil
+		}
+	} else if strings.HasPrefix(e.GroupID, "c2c:") {
+		return nil
+	}
 	j.GroupID, j.MemberID = e.GroupID, e.MemberID
 	if e.GroupID == "" || len(e.GroupID) > 128 {
 		outcome, reason = "ignored", "invalid_group"
 		return nil
+	}
+	if isChatMessageEvent(p.Type) {
+		s.queueArchive(c, p, e)
 	}
 	if isGroupMessageEvent(p.Type) {
 		// Report evidence is independent of AI chat and shared-history settings.
@@ -164,13 +175,13 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return nil
 	}
 	switch p.Type {
-	case groupAtMessageCreate, groupMessageCreate, "GROUP_JOIN_REQUEST", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
+	case directMessageCreate, groupAtMessageCreate, groupMessageCreate, "GROUP_JOIN_REQUEST", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
 	default:
 		outcome, reason = "ignored", "unsupported_event"
 		return nil
 	}
 	member := e.MemberID
-	if isGroupMessageEvent(p.Type) {
+	if isChatMessageEvent(p.Type) {
 		member = e.Author.MemberID
 	}
 	if member == "" || len(member) > 128 {
@@ -178,13 +189,16 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return nil
 	}
 	eventKey := p.ID
-	if isGroupMessageEvent(p.Type) {
+	if isChatMessageEvent(p.Type) {
 		if e.ID == "" {
 			outcome, reason = "ignored", "missing_message_id"
 			return nil
 		}
 		// Preserve existing keys and deduplicate delivery across both QQ events.
 		eventKey = groupAtMessageCreate + ":" + e.ID
+		if p.Type == directMessageCreate {
+			eventKey = e.GroupID + ":" + e.ID
+		}
 		if len(e.ID) > 1024 {
 			outcome, reason = "ignored", "invalid_message_id"
 			return nil
@@ -211,7 +225,7 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 				return nil
 			}
 		}
-		if c.autonomousGroup(e.GroupID) {
+		if p.Type != directMessageCreate && c.autonomousGroup(e.GroupID) {
 			if err := s.routeAutonomous(ctx, c, p, e, false); err != nil {
 				return err
 			}
@@ -259,7 +273,7 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return errors.New("机器人队列已满")
 	}
 	jobID := randomID()
-	if isGroupMessageEvent(p.Type) && containsRewardCode(e.Content) {
+	if isChatMessageEvent(p.Type) && containsRewardCode(e.Content) {
 		clean := redactRewardCommand(e)
 		p.Data, err = json.Marshal(clean)
 		if err != nil {
@@ -347,7 +361,7 @@ func (s *Service) claimJob(ctx context.Context) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1`, j.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1 AND status='queued'`, j.ID); err != nil {
 		return j, err
 	}
 	return j, tx.Commit()
@@ -355,7 +369,7 @@ func (s *Service) claimJob(ctx context.Context) (Job, error) {
 
 func failDisabledJobs(ctx context.Context, tx *sql.Tx) ([]Job, error) {
 	rows, err := tx.QueryContext(ctx, `WITH finished AS (
- UPDATE qq_bot_jobs SET status='failed',error=$1,finished_at=NOW(),payload='{}' WHERE status='queued'
+ UPDATE qq_bot_jobs SET status='failed',error=$1,finished_at=NOW(),payload=`+finishedJobPayload+` WHERE status='queued'
  RETURNING id,app_id,event_type,group_id,member_id
 ) SELECT id,app_id,event_type,group_id,member_id FROM finished
  WHERE event_type IN ('GROUP_JOIN_REQUEST','GROUP_MEMBER_ADD','GROUP_MEMBER_REMOVE')`, ErrDisabled.Error())
@@ -454,7 +468,13 @@ func (s *Service) reserveUsage(ctx context.Context, c Config, j Job, kind string
 	return tx.Commit()
 }
 
-func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (string, error) {
+func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (text string, retErr error) {
+	var userID int64
+	defer func() {
+		if retErr != nil {
+			slog.ErrorContext(ctx, "QQ bot reward settlement failed", "user_id", userID, "kind", kind, "err", retErr)
+		}
+	}()
 	if kind != "checkin" && kind != "invite" {
 		return "", errors.New("奖励类型不正确")
 	}
@@ -511,10 +531,9 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 			return "", err
 		}
 	}
-	var userID int64
 	err = tx.QueryRowContext(ctx, `SELECT b.user_id FROM qq_bot_bindings b JOIN users u ON u.id=b.user_id WHERE b.app_id=$1 AND b.member_id=$2 AND u.status='active' AND u.deleted_at IS NULL`, c.AppID, j.MemberID).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "请先发送“绑定 邮箱或绑定码”绑定网站账号。", nil
+		return bindFirst(c), nil
 	}
 	if err != nil {
 		return "", err
@@ -615,8 +634,9 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 	if kind == "invite" {
 		couponID, couponQuantity = c.InviteCouponTemplateID, c.InviteCouponQuantity
 	}
+	couponGranted := false
 	if couponQuantity > 0 {
-		_, err = grantActivityReward(ctx, tx, c, Job{GroupID: j.GroupID, MemberID: recipientMember}, userID, key+":coupon", kind, "日常活动优惠券", GrowthReward{Type: "coupon", CouponTemplateID: couponID, Quantity: couponQuantity}, rewardAt)
+		couponGranted, err = grantActivityReward(ctx, tx, c, Job{GroupID: j.GroupID, MemberID: recipientMember}, userID, key+":coupon", kind, "日常活动优惠券", GrowthReward{Type: "coupon", CouponTemplateID: couponID, Quantity: couponQuantity}, rewardAt)
 		if err != nil {
 			return "", err
 		}
@@ -653,8 +673,8 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 	if kind == "invite" {
 		return "🎁 邀请奖励已发放：" + c.inviteRewardDescription(), nil
 	}
-	text := fmt.Sprintf("✅ **签到成功**\n到账：USD %.2f\n累计签到 %d 天\n连签 %d 天", amount, checkinTotal, streak)
-	if couponQuantity > 0 {
+	text = fmt.Sprintf("✅ **签到成功**\n到账：USD %.2f\n累计签到 %d 天\n连签 %d 天", amount, checkinTotal, streak)
+	if couponGranted {
 		text += fmt.Sprintf("\n充值优惠券 × %d，发送「我的优惠券」查看", couponQuantity)
 	}
 	text += milestoneText

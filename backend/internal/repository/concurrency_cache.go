@@ -735,6 +735,9 @@ func liveAPIKeySlotKey(apiKeyID int64) string {
 }
 
 func openAIWSIngressLeaseKey(apiKeyID int64) string {
+	if apiKeyID < 0 {
+		return fmt.Sprintf("%suser:%d", openAIWSIngressLeaseKeyPrefix, -apiKeyID)
+	}
 	return fmt.Sprintf("%s%d", openAIWSIngressLeaseKeyPrefix, apiKeyID)
 }
 
@@ -1465,7 +1468,7 @@ func (c *concurrencyCache) RefreshAPIKeySlot(ctx context.Context, apiKeyID int64
 }
 
 func (c *concurrencyCache) AcquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int, leaseID string) (bool, error) {
-	if c == nil || c.rdb == nil || apiKeyID <= 0 || maxConnections <= 0 || leaseID == "" {
+	if c == nil || c.rdb == nil || apiKeyID == 0 || maxConnections <= 0 || leaseID == "" {
 		return false, nil
 	}
 	result, err := acquireOpenAIWSIngressLeaseScript.Run(
@@ -1483,7 +1486,7 @@ func (c *concurrencyCache) AcquireOpenAIWSIngressLease(ctx context.Context, apiK
 }
 
 func (c *concurrencyCache) RefreshOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, leaseID string) (bool, error) {
-	if c == nil || c.rdb == nil || apiKeyID <= 0 || leaseID == "" {
+	if c == nil || c.rdb == nil || apiKeyID == 0 || leaseID == "" {
 		return false, nil
 	}
 	result, err := refreshOpenAIWSIngressLeaseScript.Run(
@@ -1500,7 +1503,7 @@ func (c *concurrencyCache) RefreshOpenAIWSIngressLease(ctx context.Context, apiK
 }
 
 func (c *concurrencyCache) ReleaseOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, leaseID string) error {
-	if c == nil || c.rdb == nil || apiKeyID <= 0 || leaseID == "" {
+	if c == nil || c.rdb == nil || apiKeyID == 0 || leaseID == "" {
 		return nil
 	}
 	return c.rdb.ZRem(ctx, openAIWSIngressLeaseKey(apiKeyID), leaseID).Err()

@@ -1,4 +1,8 @@
 import { apiClient } from './client'
+import type { Announcement, PaginatedResponse } from '@/types'
+
+export type SubsiteAnnouncementInput = Required<Pick<Announcement,
+  'title' | 'content' | 'status' | 'notify_mode' | 'show_in_header'>>
 
 export interface SubsiteBrand {
   site_name: string
@@ -69,6 +73,24 @@ export interface SubsiteLedger {
   entries: SubsiteEntry[]
 }
 
+export interface SubsiteUsageWindow {
+  requests: number
+  amount: number
+}
+
+export interface AdminSubsiteOpsOverview {
+  total_sites: number
+  active_sites: number
+  pending_sites: number
+  today: SubsiteUsageWindow
+  last_7_days: SubsiteUsageWindow
+}
+
+export interface AdminSubsiteGroupOps extends SubsiteGroup {
+  today: SubsiteUsageWindow
+  last_7_days: SubsiteUsageWindow
+}
+
 export interface SubsiteOpeningConfig {
   enabled: boolean
   opening_fee: number
@@ -111,9 +133,19 @@ export const subsitesAPI = {
   groups: async (id: number) => (await apiClient.get<SubsiteOwnerGroup[]>(`/my-sites/${id}/groups`)).data,
   saveOverride: async (id: number, group_id: number, markup_override: number) =>
     (await apiClient.put(`/my-sites/${id}/groups`, { group_id, markup_override })).data,
+  saveDisplayName: async (id: number, group_id: number, display_name: string) =>
+    (await apiClient.put(`/my-sites/${id}/groups`, { group_id, display_name })).data,
   clearOverride: async (id: number, groupId: number) =>
     (await apiClient.delete(`/my-sites/${id}/groups/${groupId}`)).data,
   customers: async (id: number, page = 1) =>
     (await apiClient.get<SubsiteCustomer[]>(`/my-sites/${id}/customers`, { params: { page, page_size: 50 } })).data,
+  announcements: async (id: number, page = 1) =>
+    (await apiClient.get<PaginatedResponse<Announcement>>(`/my-sites/${id}/announcements`, { params: { page, page_size: 10 } })).data,
+  createAnnouncement: async (id: number, data: SubsiteAnnouncementInput) =>
+    (await apiClient.post<Announcement>(`/my-sites/${id}/announcements`, data)).data,
+  updateAnnouncement: async (id: number, announcementId: number, data: SubsiteAnnouncementInput) =>
+    (await apiClient.put<Announcement>(`/my-sites/${id}/announcements/${announcementId}`, data)).data,
+  deleteAnnouncement: async (id: number, announcementId: number) =>
+    (await apiClient.delete(`/my-sites/${id}/announcements/${announcementId}`)).data,
   ledger: async (id: number) => (await apiClient.get<SubsiteLedger>(`/my-sites/${id}/ledger`)).data
 }

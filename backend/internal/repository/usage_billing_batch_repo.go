@@ -73,6 +73,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	}
 	for i := range cmds {
 		if applied[i] {
+			if err := rejectBoundCustomTaskWithoutHold(ctx, tx, cmds[i]); err != nil {
+				return nil, err
+			}
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
 		}
 	}
@@ -141,6 +144,9 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 	for i, cmd := range cmds {
 		if cmd == nil {
 			return 0, errUsageBillingBatchNilCommand
+		}
+		if cmd.CustomTaskHoldID != "" {
+			return 0, service.ErrUsageBillingRequestConflict
 		}
 		cmd.Normalize()
 		if cmd.RequestID == "" {
@@ -369,7 +375,7 @@ func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds [
 		return *cmd.SubscriptionID, cmd.SubscriptionCost, true
 	})
 	for _, id := range ids {
-		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64()); err != nil {
+		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64(), false); err != nil {
 			return err
 		}
 	}
@@ -438,25 +444,10 @@ func applyUsageBillingBatchAPIKeys(ctx context.Context, tx *sql.Tx, cmds []*serv
 }
 
 func applyUsageBillingBatchAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, group *usageBillingAmountGroup, cmds []*service.UsageBillingCommand, outcomes []service.UsageBillingBatchOutcome) error {
-	var quota, used decimal.Decimal
-	err := tx.QueryRowContext(ctx, usageBillingAPIKeyQuotaUpdate+`
-		RETURNING quota, quota_used
-	`, group.sum, apiKeyID, service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).Scan(&quota, &used)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !quota.IsPositive() {
-		return nil
-	}
-	running := used.Sub(group.sum)
 	for _, i := range group.indexes {
-		before := running
-		running = running.Add(usageBillingAmount(cmds[i].APIKeyQuotaCost))
-		if running.GreaterThanOrEqual(quota) && before.LessThan(quota) {
-			outcomes[i].Result.APIKeyQuotaExhausted = true
+		cmd := cmds[i]
+		if err := enqueueAPIKeyQuotaDeltaForCommand(ctx, tx, cmd); err != nil {
+			return err
 		}
 	}
 	return nil

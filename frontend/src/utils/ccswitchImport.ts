@@ -4,13 +4,12 @@ import { encodeUtf8Base64, escapeTomlBasicString } from '@/utils/codexQuickConfi
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
-export const ANTHROPIC_CC_SWITCH_MODEL = 'claude-opus-4-8'
 export const DEEPSEEK_CC_SWITCH_MODEL = 'deepseek-chat'
 export const CC_SWITCH_PROVIDER_API_BASE_URL = 'https://wanwuplus.com'
 
 // CodeBuddy uses a manual models.json export; its provider deep link is not
 // supported by CC Switch v4.0.52. Never emit app=codebuddy as a provider link.
-export type CcSwitchApp = 'claude' | 'claude-desktop' | 'codex' | 'gemini' | 'grokbuild' | 'opencode' | 'dsh' | 'agy' | 'workbuddy' | 'codebuddy' | 'zcode'
+export type CcSwitchApp = 'claude' | 'codex' | 'gemini' | 'grokbuild' | 'opencode' | 'dsh' | 'agy' | 'workbuddy' | 'codebuddy' | 'zcode'
 
 export interface CcSwitchImportDeeplinkInput {
   homepage: string
@@ -20,10 +19,6 @@ export interface CcSwitchImportDeeplinkInput {
   apiKey: string
   usageScript: string
   model?: string
-  haikuModel?: string
-  sonnetModel?: string
-  opusModel?: string
-  fableModel?: string
   contextWindow?: number
   maxOutputTokens?: number
   codexTransport?: 'http' | 'websocket'
@@ -70,7 +65,6 @@ export function defaultCcSwitchModelForPlatform(platform: GroupPlatform | undefi
   switch (platform || 'anthropic') {
     case 'openai': return OPENAI_CC_SWITCH_CODEX_MODEL
     case 'grok': return GROK_CC_SWITCH_MODEL
-    case 'anthropic': return ANTHROPIC_CC_SWITCH_MODEL
     case 'deepseek': return DEEPSEEK_CC_SWITCH_MODEL
     default: return ''
   }
@@ -103,8 +97,7 @@ export function validCcSwitchModelLimits(context?: number, output?: number): boo
 }
 
 /** Minimum versions from the tagged CC Switch release notes, not main alone. */
-export function ccSwitchMinimumVersion(input: Pick<CcSwitchImportDeeplinkInput, 'app' | 'platform' | 'model' | 'fableModel'>): string | undefined {
-  if (input.app === 'claude-desktop') return input.fableModel?.trim() ? '4.0.52' : '4.0.26'
+export function ccSwitchMinimumVersion(input: Pick<CcSwitchImportDeeplinkInput, 'app' | 'platform' | 'model'>): string | undefined {
   if (input.app === 'dsh') return '4.0.26'
   if (input.app !== 'agy') return undefined
   if (input.model?.trim() && requiresAgyModelLimits(input.model)) return '4.0.50'
@@ -114,11 +107,7 @@ export function ccSwitchMinimumVersion(input: Pick<CcSwitchImportDeeplinkInput, 
 
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
   if (input.app === 'codebuddy') throw new Error('CodeBuddy requires manual models.json configuration')
-  const apiFormat = input.app === 'claude-desktop'
-    ? input.platform === 'openai' ? 'openai_responses'
-      : input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native'
-      : !input.platform || input.platform === 'anthropic' ? 'anthropic' : 'openai_chat'
-    : input.app === 'dsh' || input.app === 'zcode'
+  const apiFormat = input.app === 'dsh' || input.app === 'zcode'
     ? input.platform === 'anthropic' ? 'anthropic' : input.platform === 'openai' ? 'openai_responses' : 'openai_chat'
     : input.app === 'agy'
       ? input.platform === 'gemini' || input.platform === 'antigravity' ? 'gemini_native' : 'openai_chat'
@@ -136,8 +125,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     ['usageScript', btoa(input.usageScript)], ['usageAutoInterval', '30']
   ]
   const model = input.model?.trim()
-  if ((['dsh', 'agy', 'workbuddy', 'zcode'].includes(input.app)
-    || (input.app === 'claude-desktop' && apiFormat !== 'anthropic')) && !model) {
+  if (['dsh', 'agy', 'workbuddy', 'zcode'].includes(input.app) && !model) {
     throw new Error('A model is required for this CC Switch client')
   }
   if (apiFormat) entries.push(['apiFormat', apiFormat])
@@ -151,14 +139,6 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
       modelOptions: { [model]: { maxTokens: input.contextWindow, maxOutputTokens: input.maxOutputTokens } }
     } }))])
   }
-  if (input.app === 'claude' || input.app === 'claude-desktop') {
-    for (const [key, value] of [['haikuModel', input.haikuModel], ['sonnetModel', input.sonnetModel], ['opusModel', input.opusModel]] as const) {
-      const trimmed = value?.trim()
-      if (trimmed) entries.push([key, trimmed])
-    }
-    if (input.app === 'claude-desktop' && input.fableModel?.trim()) entries.push(['fableModel', input.fableModel.trim()])
-  }
-
   if (input.app === 'codex') {
     // Embed TOML rather than a query parameter: service_tier is a root setting.
     // CC Switch v4.0.25 still drops this field from imported TOML; its

@@ -29,6 +29,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                    bool
 	PasswordResetEnabled                bool
 	FrontendURL                         string
+	FrontendURLAllowlist                []string
 	InvitationCodeEnabled               bool
 	TotpEnabled                         bool // TOTP 双因素认证
 	PasskeyEnabled                      bool // Passkey 登录
@@ -169,23 +170,34 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string
 	GoogleOAuthFrontendRedirectURL    string
 
-	SiteName                    string
-	SiteLogo                    string
-	SiteSubtitle                string
-	APIBaseURL                  string
-	ContactInfo                 string
-	DocURL                      string
-	HomeContent                 string
-	CompactHomeEnabled          bool
-	HideCcsImportButton         bool
-	PurchaseSubscriptionEnabled bool
-	PurchaseSubscriptionURL     string
-	TableDefaultPageSize        int
-	TablePageSizeOptions        []int
-	CatfkEnabled                bool
-	CatfkShopURL                string
-	CustomMenuItems             string // JSON array of custom menu items
-	CustomEndpoints             string // JSON array of custom endpoints
+	SiteName                         string
+	SiteLogo                         string
+	SiteSubtitle                     string
+	APIBaseURL                       string
+	ContactInfo                      string
+	DocURL                           string
+	HomeContent                      string
+	CompactHomeEnabled               bool
+	HideCcsImportButton              bool
+	PurchaseSubscriptionEnabled      bool
+	PurchaseSubscriptionURL          string
+	TableDefaultPageSize             int
+	TablePageSizeOptions             []int
+	CatfkEnabled                     bool
+	CatfkShopURL                     string
+	LiandongEnabled                  bool
+	LiandongDisplayName              string
+	LiandongShopURL                  string
+	LiandongMerchantToken            string
+	LiandongMerchantTokenConfigured  bool
+	LiandongMerchantCookie           string
+	LiandongMerchantCookieConfigured bool
+	LiandongProxyID                  int64
+	LiandongProxyURL                 string
+	LiandongGoodsMap                 string
+	LiandongSyncPricing              bool
+	CustomMenuItems                  string // JSON array of custom menu items
+	CustomEndpoints                  string // JSON array of custom endpoints
 
 	DefaultConcurrency                int
 	DefaultBalance                    float64
@@ -267,6 +279,7 @@ type SystemSettings struct {
 	ModelPlazaMode               string                     `json:"model_plaza_mode"`
 	ModelPlazaRequireAuth        bool                       `json:"model_plaza_require_auth"`
 	ModelPlazaPerformanceEnabled bool                       `json:"model_plaza_performance_enabled"`
+	ModelPlazaScoresEnabled      bool                       `json:"model_plaza_scores_enabled"`
 	ModelPlazaDescription        string                     `json:"model_plaza_description"`
 	ModelPlazaUSDToCNYRate       float64                    `json:"model_plaza_usd_to_cny_rate"`
 	ModelPlazaCurrency           ModelPlazaCurrencySettings `json:"model_plaza_currency"`
@@ -292,6 +305,7 @@ type SystemSettings struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         string // Responses first_token_ms 统计口径（默认 semantic）
+	OpenAIPreserveReasoningID              bool   // API Key 回放带密文的推理历史时保留原始 ID（默认 false）
 	EnableFingerprintUnification           bool   // 是否统一 OAuth 账号的指纹头（默认 true）
 	EnableMetadataPassthrough              bool   // 是否透传客户端原始 metadata（默认 false）
 	EnableCCHSigning                       bool   // 已废弃 no-op：新版 CLI 取消 cch 签名后网关不再注入/签名 cch，开关无效果
@@ -314,6 +328,7 @@ type SystemSettings struct {
 	OpenAICodexTicketHarvestProxyURL       string // Codex 292 打票代理 URL；空则回退 yaml/env
 	OpenAICodexTicketStaticProxyURL        string
 	OpenAICodexTicketModels                []string // Codex 292 打票模型列表；缺失时回退 yaml/env
+	RetryMode                              string   // 全局上游重试模式，缺省 safe
 	MinCodexVersion                        string   // codex_cli_only 最低 Codex 引擎版本；空=不检查
 	MaxCodexVersion                        string   // codex_cli_only 最高 Codex 引擎版本；空=不检查
 	CodexCLIOnlyBlacklist                  string   // codex_cli_only 全局黑名单 JSON（[]AllowedClientEntry，OR deny）
@@ -516,6 +531,8 @@ type PublicSettings struct {
 	APIKeyMultiGroupEnabled bool `json:"api_key_multi_group_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
+	BillingSettlementCurrency string `json:"billing_settlement_currency"`
+
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
 	ModelPlazaMode          string `json:"model_plaza_mode"`
 	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`

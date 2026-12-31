@@ -135,7 +135,7 @@ type UsageLog struct {
 	ChannelID *int64
 	// ModelMappingChain 模型映射链，如 "a→b→c"
 	ModelMappingChain *string
-	// BillingTier 计费层级标签（per_request/image 模式）
+	// BillingTier 计费层级标签：per_request/image 模式的层级，或 token 模式命中的计费规则名称
 	BillingTier *string
 	// BillingMode 计费模式：token/image
 	BillingMode *string
@@ -180,6 +180,7 @@ type UsageLog struct {
 	TotalCost                 float64
 	ActualCost                float64
 	RateMultiplier            float64
+	DiscountOriginalRate      *float64
 	LongContextBillingApplied bool
 	// AccountRateMultiplier 账号计费倍率快照（nil 表示历史数据，按 1.0 处理）
 	AccountRateMultiplier *float64

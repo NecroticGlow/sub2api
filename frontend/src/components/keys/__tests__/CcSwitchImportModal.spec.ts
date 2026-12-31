@@ -50,6 +50,22 @@ afterEach(() => {
 })
 
 describe('CC Switch import model discovery', () => {
+  it('uses the selected catalogue model for Claude Code without a pinned model or role mappings', async () => {
+    fetchMock.mockResolvedValue(response({ data: [{ id: 'fixture-sonnet' }, { id: 'fixture-opus' }] }))
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = createWrapper(true, key(1, 'anthropic'))
+    await flushPromises()
+    expect(wrapper.findAllComponents({ name: 'Select' })).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Claude Desktop')
+    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.open')!.trigger('click')
+    const params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe('claude')
+    expect(params.get('model')).toBe('fixture-sonnet')
+    for (const role of ['opusModel', 'haikuModel', 'sonnetModel', 'fableModel']) {
+      expect(params.has(role)).toBe(false)
+    }
+  })
+
   it.each(['gemini', 'antigravity'] as const)('defaults %s groups to the Antigravity client and its AGY entry', async platform => {
     fetchMock.mockResolvedValue(response({ data: [{ id: 'gemini-4-neon' }] }))
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
@@ -64,33 +80,6 @@ describe('CC Switch import model discovery', () => {
     expect(params.get('endpoint')).toBe('https://wanwuplus.com/agy' + (platform === 'antigravity' ? '/antigravity' : ''))
     expect(params.get('model')).toBe('gemini-4-neon')
     expect(params.get('apiKey')).toBe('synthetic-key-1')
-  })
-
-  it('exports the Desktop app, chosen protocol and role mappings from its own hub entry', async () => {
-    fetchMock.mockResolvedValue(response({ data: [{ id: 'deepseek-chat' }] }))
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    const wrapper = createWrapper(true, key(1, 'deepseek'), 'claude-desktop')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="ccs-desktop-hint"]').text()).toContain('keys.ccsImport.claudeDesktopHint')
-    expect(wrapper.get('[data-testid="ccs-version-hint"]').text()).toContain('4.0.26')
-    const fields = wrapper.findAllComponents({ name: 'Select' })
-    expect(fields).toHaveLength(5)
-    for (const [index, value] of ['haiku-upstream', 'sonnet-upstream', 'opus-upstream', 'fable-upstream'].entries()) {
-      fields[index + 1].vm.$emit('update:modelValue', value)
-    }
-    await flushPromises()
-    expect(wrapper.get('[data-testid="ccs-version-hint"]').text()).toContain('4.0.52')
-    await wrapper.findAll('button').find(item => item.text() === 'keys.ccsImport.open')!.trigger('click')
-    const params = new URL(String(open.mock.calls[0][0])).searchParams
-    expect(params.get('app')).toBe('claude-desktop')
-    expect(params.get('apiFormat')).toBe('openai_chat')
-    expect(params.get('model')).toBe('deepseek-chat')
-    expect(params.get('sonnetModel')).toBe('sonnet-upstream')
-    expect(params.get('opusModel')).toBe('opus-upstream')
-    expect(params.get('haikuModel')).toBe('haiku-upstream')
-    expect(params.get('fableModel')).toBe('fable-upstream')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(copyMock).not.toHaveBeenCalled()
   })
 
   it.each(['workbuddy', 'zcode'] as const)('launches the registered %s deep link only on request', async app => {
@@ -142,7 +131,7 @@ describe('CC Switch import model discovery', () => {
     const wrapper = createWrapper(true, key(1, platform))
     await flushPromises()
     const labels = wrapper.findAll('button').map(button => button.text())
-    expect(labels.slice(0, 9)).toEqual(['Claude Code', 'Claude Desktop', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity', 'WorkBuddy', 'CodeBuddy', 'ZCode'])
+    expect(labels.slice(0, 8)).toEqual(['Claude Code', 'Codex', 'OpenCode', 'DeepSeek Harness', 'Antigravity', 'WorkBuddy', 'CodeBuddy', 'ZCode'])
     expect(labels).not.toContain('Gemini')
   })
 

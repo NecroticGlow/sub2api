@@ -246,8 +246,8 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it.each(['anthropic', 'gemini'] as const)('asks the desktop batch manager to refresh %s without force', async (platform) => {
-    const account = makeAccount({ id: 98301, platform, extra: {} })
+  it.each(['anthropic', 'gemini', 'openai'] as const)('asks the desktop batch manager to refresh %s without force', async (platform) => {
+    const account = makeAccount({ id: 98301, platform, type: 'oauth', extra: {} })
     const requestBatchedUsage = vi.fn()
     const wrapper = mount(AccountUsageCell, { props: { account, requestBatchedUsage } })
     await flushPromises()
@@ -256,6 +256,20 @@ describe('AccountUsageCell', () => {
     expect(requestBatchedUsage).toHaveBeenCalledTimes(1)
     expect(requestBatchedUsage).toHaveBeenCalledWith(expect.objectContaining({ id: account.id }), undefined)
     expect(getUsage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps force=true for explicit OpenAI OAuth manual refresh in batch mode', async () => {
+    const account = makeAccount({ id: 98302, platform: 'openai', type: 'oauth', extra: {} })
+    const requestBatchedUsage = vi.fn()
+    const wrapper = mount(AccountUsageCell, {
+      props: { account, requestBatchedUsage, manualRefreshToken: 0 }
+    })
+    await flushPromises()
+    requestBatchedUsage.mockClear()
+    await wrapper.setProps({ manualRefreshToken: 1 })
+    expect(requestBatchedUsage).toHaveBeenCalledTimes(1)
+    expect(requestBatchedUsage).toHaveBeenCalledWith(expect.objectContaining({ id: account.id }), { force: true })
     wrapper.unmount()
   })
 
@@ -1325,7 +1339,7 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it.each(['openai', 'anthropic'] as const)('为 %s OAuth 7d 窗口计算预计总费用', async (platform) => {
+  it('仅为 OpenAI OAuth 7d 窗口计算预计总费用', async () => {
     getUsage.mockResolvedValue({
       five_hour: {
         utilization: 25,
@@ -1343,7 +1357,7 @@ describe('AccountUsageCell', () => {
 
     const wrapper = mount(AccountUsageCell, {
       props: {
-        account: makeAccount({ id: 6752, platform, type: 'oauth' })
+        account: makeAccount({ id: 6752, platform: 'openai', type: 'oauth' })
       },
       global: {
         stubs: {
@@ -1358,9 +1372,8 @@ describe('AccountUsageCell', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain(platform === 'anthropic' ? '5h|8' : '5h|none')
+    expect(wrapper.text()).toContain('5h|none')
     expect(wrapper.text()).toContain('7d|30')
-    wrapper.unmount()
   })
 
   it.each([

@@ -51,6 +51,24 @@ function makeAccount(overrides: Partial<Account>): Account {
 }
 
 describe('AccountStatusIndicator', () => {
+  it('shows the upstream pause until the account marker is cleared', async () => {
+    const account = makeAccount({ platform: 'openai', type: 'apikey' })
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: {
+          ...account,
+          extra: { provider_hold: { provider_id: 2, reason: 'manual', held_at: '2026-03-15T00:00:00Z' } },
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('admin.accounts.status.upstreamPaused')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.active')
+
+    await wrapper.setProps({ account: { ...account, schedulable: false } })
+    expect(wrapper.text()).not.toContain('admin.accounts.status.upstreamPaused')
+    expect(wrapper.text()).toContain('admin.accounts.status.paused')
+  })
+
   it('keeps quality cooldown visible after its deadline without a credits bypass', () => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {
@@ -179,7 +197,9 @@ describe('AccountStatusIndicator', () => {
 
   it.each([
     ['claude-fable-5-2', 'CFable52'],
-    ['claude-mythos-5-2', 'CMythos52']
+    ['claude-mythos-5-2', 'CMythos52'],
+    ['claude-opus-5-6', 'COpus56'],
+    ['claude-sonnet-5-6', 'CSon56']
   ])('shows a short rate-limit badge for %s', (model, alias) => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {

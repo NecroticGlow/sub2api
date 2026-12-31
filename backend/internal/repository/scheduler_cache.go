@@ -1854,6 +1854,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	keys := append([]string{}, service.UpstreamPoolManagedKeys...)
 	keys = append(keys, []string{
 		service.UpstreamCostGuardStateExtraKey,
+		service.ProviderHoldExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		// Images candidate authorization runs before full-account hydration.
 		service.ExtraImageModelsKey,
@@ -1909,6 +1910,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		service.AccountExtraUpstreamRoutes,
 		"openai_azure_response_headers",
 		"openai_responses_supported",
 		"deepseek_tools_supported", "deepseek_tools_mode",

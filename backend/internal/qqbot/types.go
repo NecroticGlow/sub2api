@@ -11,6 +11,7 @@ import (
 var ErrDisabled = errors.New("QQ 机器人尚未启用")
 
 type Config struct {
+	SitePublicURL            string                   `json:"site_public_url"`
 	InviteCouponTemplateID   int64                    `json:"invite_coupon_template_id,omitempty"`
 	InviteCouponQuantity     int                      `json:"invite_coupon_quantity,omitempty"`
 	SetupWarning             string                   `json:"setup_warning,omitempty"`
@@ -32,6 +33,8 @@ type Config struct {
 	AppSecret                string                   `json:"app_secret"`
 	AppSecretSet             bool                     `json:"app_secret_set"`
 	Sandbox                  bool                     `json:"sandbox"`
+	ArchiveEnabled           bool                     `json:"archive_enabled"`
+	ArchiveRetentionDays     int                      `json:"archive_retention_days"`
 	AllowedGroups            []string                 `json:"allowed_groups"`
 	PriceNotifications       PriceNotificationConfig  `json:"price_notifications"`
 	CustomCommands           []CustomCommand          `json:"custom_commands"`
@@ -39,6 +42,9 @@ type Config struct {
 	BaseURL                  string                   `json:"base_url"`
 	APIKey                   string                   `json:"api_key"`
 	APIKeySet                bool                     `json:"api_key_set"`
+	WebSearchEnabled         bool                     `json:"web_search_enabled"`
+	WebSearchModel           string                   `json:"web_search_model"`
+	WebSearchDailyLimit      int                      `json:"web_search_daily_limit"`
 	ChatModel                string                   `json:"chat_model"`
 	ChatProtocol             string                   `json:"chat_protocol"`
 	ImageEnabled             bool                     `json:"image_enabled"`
@@ -78,7 +84,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{NotificationQuietHours: QuietHours{StartHour: 23, EndHour: 8}, Moderation: DefaultModerationConfig(), HealthNotifications: DefaultHealthNotificationConfig(), Autonomous: DefaultAutonomousConfig(), PriceNotifications: PriceNotificationConfig{Scheduled: true, Groups: []string{}}, AllowedGroups: []string{}, CustomCommands: []CustomCommand{}, GroupAdmins: []GroupAdmin{}, ChatProtocol: "chat_completions", ImageSize: "1024x1024",
+	return Config{WebSearchDailyLimit: 100, ArchiveRetentionDays: 30, NotificationQuietHours: QuietHours{StartHour: 23, EndHour: 8}, Moderation: DefaultModerationConfig(), HealthNotifications: DefaultHealthNotificationConfig(), Autonomous: DefaultAutonomousConfig(), PriceNotifications: PriceNotificationConfig{Scheduled: true, Groups: []string{}}, AllowedGroups: []string{}, CustomCommands: []CustomCommand{}, GroupAdmins: []GroupAdmin{}, ChatProtocol: "chat_completions", ImageSize: "1024x1024",
 		SystemPrompt:    "你是 CTAV 群助手。用简洁、友好的中文回答。签到、绑定和奖励由固定指令处理，你不能修改账户或余额。",
 		MaxOutputTokens: 2048, HistoryMessages: 12, DailyChatLimit: 30, DailyImageLimit: 2,
 		TotalDailyChatLimit: 500, TotalDailyImageLimit: 20, CooldownSeconds: 5, InviteDailyLimit: 10,
@@ -137,6 +143,7 @@ type Event struct {
 	JoinRequestID string `json:"join_request_id"`
 }
 type Attachment struct {
+	Filename    string `json:"filename,omitempty"`
 	URL         string `json:"url"`
 	ContentType string `json:"content_type"`
 	Size        int64  `json:"size"`
@@ -197,33 +204,34 @@ func (m Message) MarshalJSON() ([]byte, error) {
 }
 
 type Job struct {
-	AutonomousData  json.RawMessage `json:"autonomous_data,omitempty"`
-	SiteQuery       json.RawMessage `json:"site_query,omitempty"`
-	ImageDecision   json.RawMessage `json:"image_decision,omitempty"`
-	ChatExecution   json.RawMessage `json:"chat_execution,omitempty"`
-	TransientReply  bool            `json:"-"`
-	TriggerReason   string          `json:"trigger_reason"`
-	DecisionReason  string          `json:"decision_reason"`
-	SuppressMention bool            `json:"-"`
-	ShareHistory    bool            `json:"-"`
-	ReplyReference  string          `json:"-"`
-	ID              string          `json:"id"`
-	AppID           string          `json:"app_id"`
-	EventType       string          `json:"event_type"`
-	GroupID         string          `json:"group_id"`
-	MemberID        string          `json:"member_id"`
-	MessageID       string          `json:"-"`
-	Payload         json.RawMessage `json:"-"`
-	Kind            string          `json:"kind"`
-	Status          string          `json:"status"`
-	ResultText      string          `json:"-"`
-	Image           []byte          `json:"-"`
-	ImageType       string          `json:"-"`
-	Error           string          `json:"error"`
-	InputTokens     int64           `json:"input_tokens"`
-	OutputTokens    int64           `json:"output_tokens"`
-	CreatedAt       time.Time       `json:"created_at"`
-	FinishedAt      *time.Time      `json:"finished_at"`
+	AutonomousData   json.RawMessage `json:"autonomous_data,omitempty"`
+	SiteQuery        json.RawMessage `json:"site_query,omitempty"`
+	ImageDecision    json.RawMessage `json:"image_decision,omitempty"`
+	ChatExecution    json.RawMessage `json:"chat_execution,omitempty"`
+	TransientReply   bool            `json:"-"`
+	ModerationNotice bool            `json:"-"`
+	TriggerReason    string          `json:"trigger_reason"`
+	DecisionReason   string          `json:"decision_reason"`
+	SuppressMention  bool            `json:"-"`
+	ShareHistory     bool            `json:"-"`
+	ReplyReference   string          `json:"-"`
+	ID               string          `json:"id"`
+	AppID            string          `json:"app_id"`
+	EventType        string          `json:"event_type"`
+	GroupID          string          `json:"group_id"`
+	MemberID         string          `json:"member_id"`
+	MessageID        string          `json:"-"`
+	Payload          json.RawMessage `json:"-"`
+	Kind             string          `json:"kind"`
+	Status           string          `json:"status"`
+	ResultText       string          `json:"-"`
+	Image            []byte          `json:"-"`
+	ImageType        string          `json:"-"`
+	Error            string          `json:"error"`
+	InputTokens      int64           `json:"input_tokens"`
+	OutputTokens     int64           `json:"output_tokens"`
+	CreatedAt        time.Time       `json:"created_at"`
+	FinishedAt       *time.Time      `json:"finished_at"`
 }
 type Binding struct {
 	AppID     string    `json:"app_id"`

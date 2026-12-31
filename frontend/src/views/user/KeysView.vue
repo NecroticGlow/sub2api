@@ -3,6 +3,8 @@
     <TablePageLayout class="keys-page-layout">
       <template #filters>
         <div class="flex flex-col gap-3">
+          <WebChatEntry ref="chatEntry" :hide-cc="publicSettingsLoading || publicSettings?.hide_ccs_import_button"
+            :imports-disabled="publicSettingsLoading || groupPricingLoading" @cc="importToCcswitch" @magpie="importToMagpie" />
           <UserKeyRiskNotices />
           <div class="flex flex-wrap items-center gap-3">
             <SearchInput
@@ -46,8 +48,8 @@
             </div>
           </div>
           <EndpointPopover
-            v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
-            :api-base-url="publicSettings?.api_base_url || ''"
+            v-if="apiBaseUrl || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
+            :api-base-url="apiBaseUrl"
             :custom-endpoints="publicSettings?.custom_endpoints || []"
           />
           <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
@@ -206,6 +208,7 @@
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
+                <span v-if="row.usage_discount" data-testid="api-key-usage-discount" class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">{{ t('keys.usageDiscountActive', { rate: row.usage_discount.rate.toFixed(4), endsAt: formatDateTime(row.usage_discount.ends_at) }) }}</span>
                 <span v-if="multiGroupEnabled && (row.group_ids?.length ?? 0) > 1" class="key-group-hint text-xs text-primary-600">{{ t('keys.multiGroupCount', { count: row.group_ids.length }) }}</span>
                 <span v-else-if="row.key" class="key-group-hint text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
                 <svg
@@ -497,7 +500,7 @@
               <button
                 type="button"
                 @click="importToMagpie(row)"
-                :disabled="publicSettingsLoading"
+                :disabled="publicSettingsLoading || ((row.group_ids?.length ?? 0) > 1 && groupPricingLoading)"
                 data-testid="magpie-import-button"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:opacity-50 dark:hover:bg-blue-900/20 dark:hover:text-blue-400"
                 :title="t('keys.magpieImport.preview')"
@@ -505,6 +508,14 @@
                 <Icon name="externalLink" size="sm" />
                 <span class="text-xs">{{ t('keys.importToMagpie') }}</span>
               </button>
+              <button v-if="chatEntry?.enabled" type="button" data-testid="webchat-try-button"
+                :disabled="chatEntry.busy || !canChat(row)" @click="chatEntry?.start(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 hover:bg-primary-50 hover:text-primary-600 disabled:opacity-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
+                :title="t(canChat(row) ? 'webChat.billing' : 'webChat.unavailable')">
+                <Icon name="chat" size="sm" />
+                <span class="text-xs">{{ t('webChat.row') }}</span>
+              </button>
+              <NewFeatureBadge v-if="chatEntry?.enabled && authStore.isAdmin" compact :user-id="authStore.user?.id" :notice-id="NEW_FEATURE_NOTICES.webChat" />
               <!-- Toggle Status Button -->
               <button
                 @click="toggleKeyStatus(row)"
@@ -662,7 +673,7 @@
             <template #option="{ option, selected }">
               <GroupOptionItem
                 :name="(option as unknown as GroupOption).label"
-                :platform="(option as unknown as GroupOption).platform"
+                :platform="userPlatform((option as unknown as GroupOption).platform)"
                 :subscription-type="(option as unknown as GroupOption).subscriptionType"
                 :rate-multiplier="(option as unknown as GroupOption).rate"
                 :user-rate-multiplier="(option as unknown as GroupOption).userRate"
@@ -1262,7 +1273,7 @@
     <UseKeyModal
       :show="showUseKeyModal"
       :api-key="selectedKey?.key || ''"
-      :base-url="publicSettings?.api_base_url || ''"
+      :base-url="apiBaseUrl"
       :site-name="publicSettings?.site_name"
       :platform="selectedKey?.group?.platform || null"
       :allow-messages-dispatch="selectedKey?.group?.allow_messages_dispatch || false"
@@ -1278,7 +1289,7 @@
     <CodexQuickConfigModal
       :show="showCodexQuickConfigModal"
       :api-key="selectedKey?.key || ''"
-      :base-url="publicSettings?.api_base_url || ''"
+      :base-url="apiBaseUrl"
       :site-name="publicSettings?.site_name"
       :platform="selectedCodexQuickConfigPlatform"
       @close="closeCodexQuickConfigModal"
@@ -1331,7 +1342,7 @@
           >
             <GroupOptionItem
               :name="option.label"
-              :platform="option.platform"
+              :platform="userPlatform(option.platform)"
               :subscription-type="option.subscriptionType"
               :rate-multiplier="option.rate"
               :user-rate-multiplier="option.userRate"
@@ -1357,7 +1368,9 @@
 </template>
 
 <script setup lang="ts">
-import { userGroupName } from '@/utils/userPlatformColors'
+import { platformBadgeLightClass, userGroupName, userPlatform } from '@/utils/userPlatformColors'
+import WebChatEntry from '@/components/keys/WebChatEntry.vue'
+import { canChat } from '@/api/webChat'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import UserKeyRiskNotices from '@/features/ip-audit/UserKeyRiskNotices.vue'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
@@ -1393,8 +1406,8 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 	import UseKeyModal from '@/components/keys/UseKeyModal.vue'
 	import CodexQuickConfigModal from '@/components/keys/CodexQuickConfigModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
-	import GroupBadge from '@/components/common/UserGroupBadge.vue'
-	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
+import GroupBadge from '@/components/common/UserGroupBadge.vue'
+import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 	import type { ApiKey, ApiKeyConcurrencySnapshot, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats, BatchApiKeysUsageResponse } from '@/api/usage'
@@ -1402,7 +1415,6 @@ import { formatDateTime, formatDateLocalInput, getBrowserTimeZone } from '@/util
 import { maskApiKey } from '@/utils/maskApiKey'
 import CcSwitchImportModal from '@/components/keys/CcSwitchImportModal.vue'
 import PlatformIcon from '@/components/common/UserPlatformIcon.vue'
-import { platformBadgeLightClass } from '@/utils/userPlatformColors'
 import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
 
 import { isCodexQuickConfigPlatform } from '@/utils/codexQuickConfig'
@@ -1528,6 +1540,7 @@ const columns = computed<Column[]>(() =>
   allColumns.value.filter((col) => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key))
 )
 
+const chatEntry = ref<InstanceType<typeof WebChatEntry>>()
 const apiKeys = ref<ApiKey[]>([])
 const selectedIds = ref<number[]>([])
 const showBulkEditModal = ref(false)
@@ -1716,6 +1729,10 @@ const selectedCodexQuickConfigPlatform = computed(() => {
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
+// White-label settings omit the main gateway. Keep the domain and port the customer used.
+const apiBaseUrl = computed(() =>
+  publicSettings.value?.api_base_url || (publicSettings.value?.subsite_id ? window.location.origin : '')
+)
 const multiGroupEnabled = computed(() => publicSettings.value?.api_key_multi_group_enabled !== false)
 const publicSettingsLoading = ref(true)
 const dropdownRef = ref<HTMLElement | null>(null)
@@ -1866,12 +1883,12 @@ const createProvider = ref<KeyGroupProvider>('anthropic')
 const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => ({
   value,
   label: t(`keys.providers.${value}`),
-  count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
+  count: groups.value.filter((group) => getKeyGroupProvider(userPlatform(group.platform)) === value).length
 })))
 
 const formGroupOptions = computed(() => showEditModal.value
   ? groupOptions.value
-  : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
+  : groupOptions.value.filter((group) => getKeyGroupProvider(userPlatform(group.platform)) === createProvider.value)
 )
 
 const selectCreateProvider = (provider: KeyGroupProvider) => {
@@ -2498,8 +2515,9 @@ const importToMagpie = (row: ApiKey) => {
   }
   const result = buildMagpieImportLink({
     dashboardOrigin: window.location.origin,
-    baseUrl: settings.api_base_url,
+    baseUrl: apiBaseUrl.value,
     siteName: settings.site_name,
+    groups: groups.value,
     row
   })
   if ('error' in result) {

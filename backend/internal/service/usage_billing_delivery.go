@@ -128,6 +128,9 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 	if err != nil {
 		return false, err
 	}
+	if cmd.CustomTaskHoldID != "" && (recovered == nil || !recovered.Settled) {
+		return false, ErrUsageBillingOutcomeUnknown
+	}
 	if target, ok := ctx.Value(probePenaltyResultKey{}).(*ForwardResult); ok && target != nil {
 		if recovered == nil || !recovered.Settled {
 			return false, ErrUsageBillingOutcomeUnknown
@@ -202,6 +205,14 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 	ctx, cancel := context.WithCancel(context.Background())
 	p.billingRecoveryCancel = cancel
 	p.startBalanceSettlements(ctx, cfg, billing, cache, settings)
+	p.startGifts(ctx, cache, auth)
+	// The repository owns the quota delta ledger worker. It is started only with
+	// the provider so constructing a repository in tests remains side-effect free.
+	if ledger, ok := billing.(interface {
+		StartQuotaDeltaWorker(context.Context, APIKeyAuthCacheInvalidator)
+	}); ok {
+		ledger.StartQuotaDeltaWorker(ctx, auth)
+	}
 	p.lifecycleWg.Add(1)
 	go func() {
 		defer p.lifecycleWg.Done()

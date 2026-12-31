@@ -95,35 +95,39 @@ type BillingCache interface {
 	BatchGetUserPlatformQuotaCache(ctx context.Context, keys []UserPlatformQuotaKey) ([]*UserPlatformQuotaCacheEntry, error)
 }
 
-// ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
+// ModelPricing 保存每 Token 单价，目录价使用原币，渠道覆盖价使用站内单位。
 type ModelPricing struct {
-	operatorRule                       *catalogRule
-	domesticLedgerModel                string
+	operatorRule        *catalogRule
+	sourceCurrency      string // Empty when the rates are already denominated in the wallet unit.
+	domesticLedgerModel string
+	aliasTarget         string // Catalog pricing identity only. Never used for routing.
+	exactModelPrice     bool
+	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier                float64
-	InputPricePerToken                 float64 // 每token输入价格 (USD)
-	InputPricePerTokenPriority         float64 // priority service tier 下每token输入价格 (USD)
-	ImageInputPricePerToken            float64 // 图片输入 token 价格 (USD)，用于多模态 embedding 等图文不同价场景；为 0 时回退到 InputPricePerToken
+	InputPricePerToken                 float64 // 每 Token 输入价格
+	InputPricePerTokenPriority         float64 // priority service tier 的每 Token 输入价格
+	ImageInputPricePerToken            float64 // 图片输入每 Token 价格，为 0 时回退到 InputPricePerToken
 	ImageCacheReadPricePerToken        float64 // 图片缓存输入价格；无独立价格时沿用缓存读取价
-	OutputPricePerToken                float64 // 每token输出价格 (USD)
-	OutputPricePerTokenPriority        float64 // priority service tier 下每token输出价格 (USD)
-	CacheCreationPricePerToken         float64 // 缓存创建每token价格 (USD)
-	CacheCreationPricePerTokenPriority float64 // priority service tier 下缓存创建每token价格 (USD)
+	OutputPricePerToken                float64 // 每 Token 输出价格
+	OutputPricePerTokenPriority        float64 // priority service tier 的每 Token 输出价格
+	CacheCreationPricePerToken         float64 // 缓存创建每 Token 价格
+	CacheCreationPricePerTokenPriority float64 // priority service tier 的缓存创建每 Token 价格
 	CacheCreationPriceExplicit         bool    // 是否由渠道/区间定价显式设定（为 true 时即使 == 0 也不回退）
 	priceOverrides                     tokenPriceOverrides
-	CacheReadPricePerToken             float64            // 缓存读取每token价格 (USD)
-	CacheReadPricePerTokenPriority     float64            // priority service tier 下缓存读取每token价格 (USD)
+	CacheReadPricePerToken             float64            // 缓存读取每 Token 价格
+	CacheReadPricePerTokenPriority     float64            // priority service tier 的缓存读取每 Token 价格
 	FastMultiplier                     *float64           // 渠道显式 Fast/priority 倍率；nil 时沿用模型目录行为
 	FlexMultiplier                     *float64           // 渠道显式 Flex 倍率；nil 时沿用默认行为
 	UltrafastMultiplierOverride        *float64           // 渠道显式 Ultra Fast 倍率；nil 时沿用模型默认倍率
 	ReasoningEffortMultipliers         map[string]float64 // 最终转发的推理等级对应的计费倍率；未配置的等级按 1 倍计费
-	CacheCreation5mPrice               float64            // 5分钟缓存创建每token价格 (USD)
-	CacheCreation1hPrice               float64            // 1小时缓存创建每token价格 (USD)
+	CacheCreation5mPrice               float64            // 5 分钟缓存创建每 Token 价格
+	CacheCreation1hPrice               float64            // 1 小时缓存创建每 Token 价格
 	SupportsCacheBreakdown             bool               // 是否支持详细的缓存分类
 	LongContextInputThreshold          int                // 超过阈值后按整次会话提升输入价格
 	LongContextThresholdInclusive      bool               // 达到阈值即应用（xAI）；默认保持严格大于以兼容既有模型
 	LongContextInputMultiplier         float64            // 长上下文整次会话输入倍率
 	LongContextOutputMultiplier        float64            // 长上下文整次会话输出倍率
-	ImageOutputPricePerToken           float64            // 图片输出 token 价格 (USD)
+	ImageOutputPricePerToken           float64            // 图片输出每 Token 价格
 	ImageOutputPriceExplicit           bool               // 是否由渠道定价显式设定（为 true 时即使 == 0 也不回退）
 	CacheCreation12hPricePerToken      *float64           // OpenAI 12h writes; nil preserves the generic price on existing operator cards.
 }
@@ -226,6 +230,8 @@ type CostBreakdown struct {
 	TotalCost                 float64
 	ActualCost                float64 // 应用倍率后的实际费用
 	BillingMode               string  // 计费模式（"token"/"per_request"/"image"），由 CalculateCostUnified 填充
+	PricingRule               string  // 命中的价格规则名称，写入用量记录
+	minChargeTopUp            float64 // 最低收费补足的部分，多步请求合并时由后续步骤抵扣
 	LongContextBillingApplied bool
 }
 
@@ -241,6 +247,7 @@ func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
 	cost.CacheReadCost *= multiplier
 	cost.TotalCost *= multiplier
 	cost.ActualCost *= multiplier
+	cost.minChargeTopUp *= multiplier
 	for i := range cost.customerCacheCosts {
 		cost.customerCacheCosts[i].UnitPrice *= multiplier
 	}
@@ -364,6 +371,7 @@ func isDeepSeekProModel(model string) bool {
 type BillingService struct {
 	cfg                    *config.Config
 	pricingService         *PricingService
+	settlementProvider     billingSettlementProvider
 	fallbackPrices         map[string]*ModelPricing // 硬编码回退价格
 	domesticFallbackPrices map[string]*ModelPricing // 精确 API ID；旧订阅别名继续使用原回退表
 
@@ -473,6 +481,11 @@ func (s *BillingService) initFallbackPricing() {
 		CacheCreation1hPrice:       4e-6,
 		SupportsCacheBreakdown:     true,
 	}
+	// Opus/Sonnet 5.6 retain the corresponding 5.5 base and cache rates.
+	opus56Fallback := *s.fallbackPrices["claude-opus-5-5"]
+	sonnet56Fallback := *s.fallbackPrices["claude-sonnet-5-5"]
+	s.fallbackPrices["claude-opus-5-6"] = &opus56Fallback
+	s.fallbackPrices["claude-sonnet-5-6"] = &sonnet56Fallback
 	// Claude Haiku 5.5（2026-10-07，$0.10/$0.50，prompt 超 100k tokens 整单 5x）。
 	// 长文本阶梯与目录 *_above_100k_tokens 绝对价同口径，缺目录时回退也不丢阶梯。
 	s.fallbackPrices["claude-haiku-5-5"] = &ModelPricing{
@@ -593,6 +606,24 @@ func (s *BillingService) initFallbackPricing() {
 		OutputPricePerToken:    20e-6,
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
+	}, 1.8)
+
+	// Global standard and priority rates from https://aistudio.google.com/docs/pricing
+	// and https://cloud.google.com/model-garden/pricing (Flash-Lite).
+	s.fallbackPrices["gemini-helium"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.075e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-4-neon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     3e-6,
+		OutputPricePerToken:    15e-6,
+		CacheReadPricePerToken: 0.15e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-3.5-flash-lite"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     0.3e-6,
+		OutputPricePerToken:    2.5e-6,
+		CacheReadPricePerToken: 0.03e-6,
 	}, 1.8)
 
 	// Gemini 4 Hydrogen (Google AI pricing: $1.50 input / $7.50 output /
@@ -942,6 +973,23 @@ func (s *BillingService) initFallbackPricing() {
 		CacheReadPricePerToken: 0.11e-6,
 		SupportsCacheBreakdown: false,
 	}
+	// Z.AI lists separate rates for the vision models, including free GLM-4.6V-Flash.
+	s.fallbackPrices["glm-4.6v"] = &ModelPricing{
+		InputPricePerToken:     0.30e-6,
+		OutputPricePerToken:    0.90e-6,
+		CacheReadPricePerToken: 0.05e-6,
+	}
+	s.fallbackPrices["glm-4.6v-flashx"] = &ModelPricing{
+		InputPricePerToken:     0.04e-6,
+		OutputPricePerToken:    0.40e-6,
+		CacheReadPricePerToken: 0.004e-6,
+	}
+	s.fallbackPrices["glm-4.6v-flash"] = &ModelPricing{}
+	s.fallbackPrices["glm-4.5v"] = &ModelPricing{
+		InputPricePerToken:     0.60e-6,
+		OutputPricePerToken:    1.80e-6,
+		CacheReadPricePerToken: 0.11e-6,
+	}
 	s.fallbackPrices["glm-4.5"] = &ModelPricing{
 		InputPricePerToken:     0.6e-6, // $0.60 per MTok
 		OutputPricePerToken:    2.2e-6,
@@ -988,22 +1036,53 @@ func (s *BillingService) initFallbackPricing() {
 	//       交叉验证：https://www.tmtpost.com/7961404.html (USD 口径)
 	// Moonshot V1 (¥2/¥5/¥10 多 tier) 公开页未直接标注 USD 价，本分支不覆盖，避免误计价。
 	// K2-0905 / K2-0711 官方页面未保留定价，不覆盖。
-	// Kimi K3 国际站 USD 价目：https://platform.kimi.ai/docs/pricing/chat-k3.md
-	// Kimi Code bare aliases（k3 / k3-256k）官方无按 token 价目；复用 API Platform
-	// kimi-k3 档位作代理计费 fallback（同 kimi-for-coding 对 K2.6 的处理口径）。
+	// K3-series USD API rates, also used as proxy billing for the Coding Plan IDs.
+	// https://platform.kimi.ai/docs/pricing/chat
+	s.fallbackPrices["kimi-k3.1-pro"] = &ModelPricing{
+		InputPricePerToken:         2e-6,
+		OutputPricePerToken:        10e-6,
+		CacheReadPricePerToken:     0.20e-6,
+		CacheCreationPricePerToken: 2e-6,
+		CacheCreation5mPrice:       2e-6,
+		CacheCreation1hPrice:       4e-6,
+		SupportsCacheBreakdown:     true,
+	}
+	s.fallbackPrices["kimi-k3.1-pro-highspeed"] = &ModelPricing{
+		InputPricePerToken:         4e-6,
+		OutputPricePerToken:        20e-6,
+		CacheReadPricePerToken:     0.20e-6,
+		CacheCreationPricePerToken: 4e-6,
+		CacheCreation5mPrice:       4e-6,
+		CacheCreation1hPrice:       8e-6,
+		SupportsCacheBreakdown:     true,
+	}
 	s.fallbackPrices["kimi-k3"] = &ModelPricing{
-		InputPricePerToken:     3e-6,    // $3.00 per MTok (cache miss)
-		OutputPricePerToken:    15e-6,   // $15.00 per MTok
-		CacheReadPricePerToken: 0.30e-6, // $0.30 per MTok (cache hit)
-		SupportsCacheBreakdown: false,
+		InputPricePerToken:         3e-6,
+		OutputPricePerToken:        15e-6,
+		CacheReadPricePerToken:     0.30e-6,
+		CacheCreationPricePerToken: 3e-6,
+		CacheCreation5mPrice:       3e-6,
+		CacheCreation1hPrice:       6e-6,
+		SupportsCacheBreakdown:     true,
+	}
+	// K2.7 Code is still available to existing API Platform users.
+	s.fallbackPrices["kimi-k2.7-code"] = &ModelPricing{
+		InputPricePerToken:     0.95e-6,
+		OutputPricePerToken:    4e-6,
+		CacheReadPricePerToken: 0.19e-6,
+	}
+	s.fallbackPrices["kimi-k2.7-code-highspeed"] = &ModelPricing{
+		InputPricePerToken:     1.90e-6,
+		OutputPricePerToken:    8e-6,
+		CacheReadPricePerToken: 0.38e-6,
 	}
 	s.fallbackPrices["kimi-k2.6"] = &ModelPricing{
 		InputPricePerToken:     0.95e-6, // $0.95 per MTok (cache miss)
 		OutputPricePerToken:    4e-6,    // $4.00 per MTok
-		CacheReadPricePerToken: 0.15e-6, // $0.15 per MTok (cache hit, ¥1.10)
+		CacheReadPricePerToken: 0.16e-6, // $0.16 per MTok (cache hit)
 		SupportsCacheBreakdown: false,
 	}
-	// kimi-for-coding 走 Kimi Coding endpoint，按当前 K2.6 coding 档位兜底计费。
+	// kimi-for-coding has no public API rate; keep the existing proxy price.
 	s.fallbackPrices["kimi-for-coding"] = &ModelPricing{
 		InputPricePerToken:     0.95e-6,
 		OutputPricePerToken:    4e-6,
@@ -1035,6 +1114,13 @@ func (s *BillingService) initFallbackPricing() {
 		InputPricePerToken:     0.80e-6,
 		OutputPricePerToken:    3.10e-6,
 		CacheReadPricePerToken: 0.05e-6,
+	}
+
+	// MiniMax's standard API endpoint rates; US Hosting has a separate price list.
+	s.fallbackPrices["minimax-m4-highspeed"] = &ModelPricing{
+		InputPricePerToken:     1.60e-6,
+		OutputPricePerToken:    6.20e-6,
+		CacheReadPricePerToken: 0.10e-6,
 	}
 
 	// 注意：MiniMax M3 在 >512K context 时价格翻倍，本兜底采用 ≤512K 标准 tier（保守口径，对用户有利）。
@@ -1351,10 +1437,14 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "fable-5") || strings.Contains(modelLower, "fable5") {
 		return s.fallbackPrices["claude-fable-5"]
 	}
-	if claude.IsOpus55(modelLower) {
+	claudeModel := normalizeAntigravityClaudeTierAlias(lastSegment(modelLower))
+	if id := claude.Claude56ModelID(claudeModel); id != "" {
+		return s.fallbackPrices[id]
+	}
+	if claude.IsOpus55(claudeModel) {
 		return s.fallbackPrices["claude-opus-5-5"]
 	}
-	if claude.IsSonnet55(modelLower) {
+	if claude.IsSonnet55(claudeModel) {
 		return s.fallbackPrices["claude-sonnet-5-5"]
 	}
 	if claude.IsHaiku55(modelLower) {
@@ -1407,8 +1497,13 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "gemini-3.8-flash") || strings.Contains(modelLower, "gemini-3-8-flash") {
 		return s.fallbackPrices["gemini-3.8-flash"]
 	}
-	if normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(modelLower))) == "gemini-4-carbon" {
-		return s.fallbackPrices["gemini-4-carbon"]
+	geminiModel := normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(modelLower)))
+	if base := geminiRoutePriceModel(geminiModel); base != "" {
+		geminiModel = base
+	}
+	switch geminiModel {
+	case "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite":
+		return s.fallbackPrices[geminiModel]
 	}
 	// Cyber 变体按独立条目匹配，须先于 "gemini-4-argon" 判断。
 	if strings.Contains(modelLower, "gemini-4-argon-cyber") {
@@ -1491,6 +1586,11 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "glm-4.7") {
 		return s.fallbackPrices["glm-4.7"]
 	}
+	modelID := lastOpenAIModelSegment(modelLower)
+	switch modelID {
+	case "glm-4.5v", "glm-4.6v", "glm-4.6v-flash", "glm-4.6v-flashx":
+		return s.fallbackPrices[modelID]
+	}
 	if strings.Contains(modelLower, "glm-4.6") {
 		return s.fallbackPrices["glm-4.6"]
 	}
@@ -1513,11 +1613,22 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["glm-4-32b-0414-128k"]
 	}
 
+	if id := kimiK31APIModelID(modelLower); id != "" {
+		return s.fallbackPrices[id]
+	}
+
 	// 月之暗面 Kimi（kimi-k3 / k3 / k3-256k / kimi-k2.6 / kimi-for-coding / kimi-k2.5 / kimi-k2-thinking / kimi-k2）
 	// K2-0905 / K2-0711 官方未保留定价，不进入 fallback。
 	// K3 规则置于 K2 前：API Platform 仅官方 kimi-k3（及 / 路径后缀）；
 	// Code bare aliases 仅精确 k3 / k3-256k 或 /k3|/k3-256k 后缀，避免 kimi-k30 等未知型号误命中。
 	// 注意：kimi-k3[1m] 是 Claude Code 上下文选择语法，不是 Kimi API 模型 ID，不进入 fallback。
+	switch modelID {
+	case "kimi-k2.7-code", "kimi-k2.7-code-highspeed":
+		return s.fallbackPrices[modelID]
+	case "kimi-for-coding-highspeed":
+		// Kimi Code maps this ID to K2.7 Code Highspeed.
+		return s.fallbackPrices["kimi-k2.7-code-highspeed"]
+	}
 	if strings.Contains(modelLower, "kimi-for-coding") {
 		return s.fallbackPrices["kimi-for-coding"]
 	}
@@ -1540,8 +1651,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	}
 
 	// MiniMax M 系列（M4 / M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
-	if lastOpenAIModelSegment(modelLower) == "minimax-m4" {
-		return s.fallbackPrices["minimax-m4"]
+	switch modelID {
+	case "minimax-m4", "minimax-m4-highspeed":
+		return s.fallbackPrices[modelID]
 	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]
@@ -1795,28 +1907,28 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 	return s.getModelPricingAt(model, timezone.Now())
 }
 
-// CacheStoragePricePerTokenHour 返回模型的显式上下文缓存存储单价（每 token 每小时，USD）。
+// CacheStoragePricePerTokenHour 返回模型上下文缓存的站内存储单价（每 Token 每小时）。
 // 优先级：价格表（override_file 等）按确定性识别配置的值 > 内置型号价 > 内置 Pro/Flash 系列兜底价；
 // 均未命中返回 0。
 func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
-	price, _ := s.cacheStorageRate(model)
+	price, _ := s.cacheStorageRate(context.Background(), model)
 	return price
 }
 
 // An explicit zero is a configured free rate. It must stop alias fallback.
-func (s *BillingService) cacheStorageRate(model string) (float64, bool) {
+func (s *BillingService) cacheStorageRate(ctx context.Context, model string) (float64, bool) {
 	if s != nil && s.pricingService != nil {
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil {
 			if rule := pricing.operatorRule; rule != nil && rule.err == nil && rule.tariff.Storage != nil {
-				return *rule.tariff.Storage / 1e6, true
+				return s.SettlePrice(ctx, *rule.tariff.Storage/1e6, pricing.OriginalCurrency()), true
 			}
 			if pricing.CacheStorageCostPerTokenPerHour > 0 {
-				return pricing.CacheStorageCostPerTokenPerHour, true
+				return s.SettlePrice(ctx, pricing.CacheStorageCostPerTokenPerHour, pricing.OriginalCurrency()), true
 			}
 		}
 	}
 	price := builtinGeminiCacheStoragePrice(model)
-	return price, price > 0
+	return s.SettlePrice(ctx, price, "USD"), price > 0
 }
 
 // getModelPricingAt 保留带计费时点的内部调用接口。DeepSeek 默认低谷价
@@ -1840,6 +1952,9 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 			return pricing, nil
 		}
 		retry, retryErr := s.getModelPricingAtOnce(stripped, pricingAt, true)
+		if retryErr == nil && retry.exactModelPrice {
+			retryErr = ErrModelPricingUnavailable
+		}
 		if retryErr == nil && (retry.operatorRule != nil || retry.InputPricePerToken > 0 || retry.OutputPricePerToken > 0) {
 			return retry, nil
 		}
@@ -1876,6 +1991,9 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 			litellmPricing = nil
 		}
 		if litellmPricing != nil {
+			if litellmPricing.aliasTarget != "" {
+				model = litellmPricing.aliasTarget
+			}
 			// 启用 5m/1h 分类计费的条件：
 			// 1. 存在 1h 价格
 			// 2. 1h 价格 > 5m 价格（防止 LiteLLM 数据错误导致少收费）
@@ -1884,8 +2002,11 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 			enableBreakdown := price1h > 0 && price1h > price5m
 			return s.applyModelSpecificPricingPolicyEx(model, &ModelPricing{
 				operatorRule:                       litellmPricing.operatorRule,
+				sourceCurrency:                     litellmPricing.OriginalCurrency(),
 				domesticLedgerModel:                litellmPricing.domesticLedgerModel,
 				priceOverrides:                     litellmPricing.priceOverrides,
+				aliasTarget:                        litellmPricing.aliasTarget,
+				exactModelPrice:                    litellmPricing.exactModelPrice,
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
@@ -1924,7 +2045,9 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		if _, seen := s.fallbackWarnSeen.LoadOrStore(model, struct{}{}); !seen {
 			log.Printf("[Billing] Using fallback pricing for model: %s", model)
 		}
-		return s.applyModelSpecificPricingPolicyEx(model, fallback, true, pricingAt), nil
+		priced := *fallback
+		priced.sourceCurrency = catalogOriginalCurrency(priced.sourceCurrency, priced.domesticLedgerModel)
+		return s.applyModelSpecificPricingPolicyEx(model, &priced, true, pricingAt), nil
 	}
 
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
@@ -1941,7 +2064,7 @@ func (s *BillingService) GetModelPricingWithChannel(model string, channelPricing
 		return pricing, nil
 	}
 	// 防止修改 fallbackPrices 中的共享指针
-	cloned := *pricing
+	cloned := *s.settleInheritedTokenPricing(context.Background(), pricing, channelPricing)
 	pricing = &cloned
 	applyChannelTokenPriceOverrides(pricing, channelPricing)
 	pricing.FastMultiplier = channelPricing.FastMultiplier
@@ -2021,6 +2144,7 @@ type CostInput struct {
 	Tokens                    UsageTokens
 	RequestCount              int     // 按次计费时使用
 	UsageUnits                float64 // 音频等连续计量单位（分钟/小时/百万字符）
+	MeteredUnits              float64 // 自定义接口报告的用量（秒、张、次等），价格规则里的 units
 	SizeTier                  string  // 按次/图片模式的层级标签（"1K","2K","4K","HD" 等）
 	RateMultiplier            float64
 	PricingAt                 time.Time             // 渠道分时定价使用的计费时刻
@@ -2036,6 +2160,7 @@ type CostInput struct {
 // CalculateCostUnified 统一计费入口，支持三种计费模式。
 // 使用 ModelPricingResolver 解析定价，然后根据 BillingMode 分发计算。
 func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, error) {
+	input.Ctx = s.WithBillingSettlement(input.Ctx)
 	if input.Resolver == nil {
 		// 无 Resolver，回退到旧路径
 		applyLongContextBilling := true
@@ -2091,6 +2216,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 
 // calculateTokenCost 按 token 区间计费
 func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, error) {
+	resolved = s.settledResolvedPricing(input.Ctx, resolved, input.Resolver)
 	totalContext := input.Tokens.InputTokens + input.Tokens.CacheCreationTokens + input.Tokens.CacheReadTokens
 
 	// 分组开关是统一入口；账号 API 开关保留为额外开启能力，但 false 不否决分组配置。
@@ -2109,22 +2235,39 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	if pricing == nil {
 		return nil, fmt.Errorf("no pricing available for model: %s: %w", input.Model, ErrModelPricingUnavailable)
 	}
+	pricing = s.applyResolvedTokenPricingPolicy(resolved, input.Model, pricing, input.PricingAt)
 
+	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
+	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
+
+	breakdown, err := s.priceUsage(pricing, input, applyLongCtx)
+	if err != nil {
+		return nil, err
+	}
+	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
+	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
+	return breakdown, nil
+}
+
+func (s *BillingService) applyResolvedTokenPricingPolicy(resolved *ResolvedPricing, model string, pricing *ModelPricing, pricingAt time.Time) *ModelPricing {
 	// 峰谷计费时点：优先请求级 PricingAt，零值回退当前时刻。
-	pricingAt := input.PricingAt
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
 	}
 
 	// 默认价卡（Source=LiteLLM）应用 DeepSeek 官方价强制覆盖（幂等，GetModelPricing
 	// 内部已强制过）；分组/渠道自定义定价保留运营者配置，不强制覆盖官方价。
-	pricing = s.applyModelSpecificPricingPolicyEx(input.Model, pricing, resolved.Source == PricingSourceLiteLLM, pricingAt)
+	policyModel := model
+	if resolved.Source == PricingSourceLiteLLM && pricing.aliasTarget != "" {
+		policyModel = pricing.aliasTarget
+	}
+	pricing = s.applyModelSpecificPricingPolicyEx(policyModel, pricing, resolved.Source == PricingSourceLiteLLM, pricingAt)
 
 	// DeepSeek 模型默认价卡按官方峰谷口径调整：高峰时段（01:00–04:00 与
 	// 06:00–10:00 UTC，仅工作日；北京时间周末全天低谷）按 2× 低谷价计费。
 	// 仅作用于默认价卡（Source=LiteLLM，无分组/渠道自定义定价）——分组/渠道
 	// 自定义定价及 override_file 显式覆盖的字段不叠加。先克隆再乘，避免污染共享价卡。
-	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(input.Model) {
+	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(policyModel) {
 		if mult := deepseekPeakMultiplierAt(pricingAt); mult > 1 {
 			cloned := *pricing
 			if !cloned.priceOverrides.input {
@@ -2140,16 +2283,7 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 		}
 	}
 
-	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
-	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
-
-	breakdown, err := s.priceUsage(pricing, input, applyLongCtx)
-	if err != nil {
-		return nil, err
-	}
-	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
-	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
-	return breakdown, nil
+	return pricing
 }
 
 // computeTokenBreakdown 是 token 计费的核心逻辑，由 calculateTokenCost 和 calculateCostInternal 共用。
@@ -2415,7 +2549,7 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 		return nil, err
 	}
 
-	return s.priceUsage(pricing, CostInput{Tokens: tokens, RateMultiplier: rateMultiplier, ServiceTier: serviceTier}, longContextBillingEnabled)
+	return s.priceUsage(pricing, CostInput{Model: model, Tokens: tokens, RateMultiplier: rateMultiplier, ServiceTier: serviceTier}, longContextBillingEnabled)
 }
 
 // applyModelSpecificPricingPolicy 对目录数据做模型特定修正：DeepSeek 官方价
@@ -2434,8 +2568,8 @@ func (s *BillingService) applyModelSpecificPricingPolicy(model string, pricing *
 // calculateTokenCost 对分组/渠道自定义定价（Source 非 LiteLLM）传 false：
 // 强制覆盖会把运营者配置的售价盖回官方价，违反自定义定价语义。
 func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing *ModelPricing, forceDeepSeekRates bool, pricingAt time.Time) *ModelPricing {
-	if pricing == nil {
-		return nil
+	if pricing == nil || pricing.exactModelPrice {
+		return pricing
 	}
 	// DeepSeek 模型：无论 JSON/远端价格表给什么价，一律强制站内价卡。
 	// V4.1-Flash/新别名使用新美元价×7；旧 deepseek-v4-flash 使用原 V4
@@ -2454,6 +2588,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 		}
 		// This site's existing DeepSeek USD x7 baseline takes precedence over
 		// upstream domestic defaults; explicit operator field overrides still win.
+		cloned.sourceCurrency = "CNY" // Already converted. Do not convert again during wallet settlement.
 		if !cloned.priceOverrides.input {
 			cloned.InputPricePerToken = inputPrice
 		}
@@ -2470,16 +2605,16 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	needsCacheCreationPolicy := usesCacheWritePremium && !pricing.CacheCreationPriceExplicit && (pricing.CacheCreationPricePerToken <= 0 ||
 		(pricing.InputPricePerTokenPriority > 0 && pricing.CacheCreationPricePerTokenPriority <= 0))
 	fastRatio := openAIModelFastPricingRatio(normalized)
-	needsOpus55FastMultiplier := claude.IsOpus55(model) && pricing.FastMultiplier == nil
+	needsOpusFastMultiplier := pricing.FastMultiplier == nil && (claude.IsOpus55(model) || claude.Claude56ModelID(model) == "claude-opus-5-6")
 	needsUltrafastPolicy := openAIModelSupportsUltrafast(normalized)
-	if !needsCacheCreationPolicy && fastRatio <= 0 && !needsOpus55FastMultiplier && !needsUltrafastPolicy {
+	if !needsCacheCreationPolicy && fastRatio <= 0 && !needsOpusFastMultiplier && !needsUltrafastPolicy {
 		return pricing
 	}
 	cloned := *pricing
 	if openAIModelSupportsUltrafast(normalized) {
 		cloned.UltrafastMultiplier = openAIUltrafastMultiplier(normalized, pricingAt)
 	}
-	if needsOpus55FastMultiplier {
+	if needsOpusFastMultiplier {
 		multiplier := 2.0
 		cloned.FastMultiplier = &multiplier
 	}
@@ -2640,12 +2775,12 @@ type ImagePriceConfig struct {
 	Price8K *float64 // 8K 尺寸价格（nil 表示使用默认值）
 }
 
-// VideoPriceConfig 视频生成计费配置。所有价格均为**每秒**单价（USD/s），与 xAI 官方计费口径一致。
+// VideoPriceConfig 保存视频生成的每秒站内单价。
 type VideoPriceConfig struct {
 	Price480P  *float64 // 480p 每秒价格（nil 表示使用默认值）
 	Price720P  *float64 // 720p 每秒价格（nil 表示使用默认值）
 	Price1080P *float64 // 1080p 每秒价格（nil 表示使用默认值）
-	// ModelPrices is optional per-model-family override: family → resolution → USD/s.
+	// ModelPrices is an optional per-family and per-resolution wallet rate.
 	// When set for a model, it wins over Price* flat columns for that model only.
 	ModelPrices map[string]map[string]float64
 }
@@ -2730,7 +2865,7 @@ func (s *BillingService) calculateDeepseekToolCost(ctx context.Context, resolver
 			})
 		}
 	}
-	cost.TotalCost = unitPrice * float64(usage.Units)
+	cost.TotalCost = s.SettlePrice(ctx, unitPrice, "USD") * float64(usage.Units)
 	cost.ActualCost = cost.TotalCost * math.Max(0, multiplier)
 	return cost, nil
 }
@@ -2740,10 +2875,14 @@ func (s *BillingService) calculateDeepseekToolCost(ctx context.Context, resolver
 // groupPrice: 分组配置的单次价格（nil 表示使用默认价 0.01；0 表示免费）
 // rateMultiplier: 分组费率倍数
 func (s *BillingService) CalculateWebSearchCost(callCount int, groupPrice *float64, rateMultiplier float64) *CostBreakdown {
+	return s.calculateWebSearchCost(context.Background(), callCount, groupPrice, rateMultiplier)
+}
+
+func (s *BillingService) calculateWebSearchCost(ctx context.Context, callCount int, groupPrice *float64, rateMultiplier float64) *CostBreakdown {
 	if callCount <= 0 {
 		return &CostBreakdown{}
 	}
-	unitPrice := defaultWebSearchPricePerCall
+	unitPrice := s.SettlePrice(ctx, defaultWebSearchPricePerCall, "USD")
 	if groupPrice != nil && *groupPrice >= 0 {
 		unitPrice = *groupPrice
 	}
@@ -2763,10 +2902,14 @@ func (s *BillingService) CalculateWebSearchCost(callCount int, groupPrice *float
 // CalculateSearchCost bills search/tool invocations (e.g. web_search) per 1k calls.
 // groupPricePer1k: nil → defaultSearchPricePer1k; explicit 0 → free; >0 → that rate.
 func (s *BillingService) CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
+	return s.calculateSearchCost(context.Background(), numCalls, groupPricePer1k, rateMultiplier)
+}
+
+func (s *BillingService) calculateSearchCost(ctx context.Context, numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
 	if numCalls <= 0 {
 		return &CostBreakdown{}
 	}
-	pricePer1k := defaultSearchPricePer1k
+	pricePer1k := s.SettlePrice(ctx, defaultSearchPricePer1k, "USD")
 	if groupPricePer1k != nil {
 		if *groupPricePer1k < 0 {
 			return &CostBreakdown{}
@@ -2797,23 +2940,27 @@ type audioPriceConfig struct {
 // CalculateAudioCost supports realtime (per min), tts (per M chars), stt (per hr).
 // Missing group prices use defaults; explicit 0 means free for that mode.
 func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64, groupConfig *audioPriceConfig, rateMultiplier float64) *CostBreakdown {
+	return s.calculateAudioCost(context.Background(), mode, durationOrUnits, groupConfig, rateMultiplier)
+}
+
+func (s *BillingService) calculateAudioCost(ctx context.Context, mode string, durationOrUnits float64, groupConfig *audioPriceConfig, rateMultiplier float64) *CostBreakdown {
 	if durationOrUnits <= 0 {
 		return &CostBreakdown{}
 	}
 	var unitPrice float64
 	switch strings.ToLower(mode) {
 	case "realtime":
-		unitPrice = defaultAudioRealtimePricePerMin
+		unitPrice = s.SettlePrice(ctx, defaultAudioRealtimePricePerMin, "USD")
 		if groupConfig != nil && groupConfig.RealtimePerMin != nil {
 			unitPrice = *groupConfig.RealtimePerMin
 		}
 	case "tts":
-		unitPrice = defaultAudioTTSPricePerMillionChars
+		unitPrice = s.SettlePrice(ctx, defaultAudioTTSPricePerMillionChars, "USD")
 		if groupConfig != nil && groupConfig.TTSPerMChars != nil {
 			unitPrice = *groupConfig.TTSPerMChars
 		}
 	case "stt":
-		unitPrice = defaultAudioSTTPricePerHour
+		unitPrice = s.SettlePrice(ctx, defaultAudioSTTPricePerHour, "USD")
 		if groupConfig != nil && groupConfig.STTPerHour != nil {
 			unitPrice = *groupConfig.STTPerHour
 		}
@@ -2841,13 +2988,17 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 // groupConfig: 分组配置的价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
 func (s *BillingService) CalculateImageCost(model string, imageSize string, imageCount int, groupConfig *ImagePriceConfig, rateMultiplier float64) *CostBreakdown {
+	return s.calculateImageUnitCost(context.Background(), model, imageSize, imageCount, groupConfig, rateMultiplier)
+}
+
+func (s *BillingService) calculateImageUnitCost(ctx context.Context, model string, imageSize string, imageCount int, groupConfig *ImagePriceConfig, rateMultiplier float64) *CostBreakdown {
 	if imageCount <= 0 {
 		return &CostBreakdown{}
 	}
 	imageSize = NormalizeImageBillingTierOrDefault(imageSize)
 
 	// 获取单价
-	unitPrice := s.getImageUnitPrice(model, imageSize, groupConfig)
+	unitPrice := s.getSettledImageUnitPrice(ctx, model, imageSize, groupConfig)
 
 	// 计算总费用
 	totalCost := unitPrice * float64(imageCount)
@@ -2873,16 +3024,16 @@ func (s *BillingService) CalculateImageCost(model string, imageSize string, imag
 // groupConfig: 分组配置的每秒价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
 func (s *BillingService) CalculateVideoCost(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
-	return s.calculateVideoCost(model, resolution, videoCount, NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds), groupConfig, rateMultiplier)
+	return s.calculateVideoCost(context.Background(), model, resolution, videoCount, NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds), groupConfig, rateMultiplier)
 }
 
-func (s *BillingService) calculateVideoCost(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
+func (s *BillingService) calculateVideoCost(ctx context.Context, model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
 	if videoCount <= 0 {
 		return &CostBreakdown{}
 	}
 	resolution = NormalizeVideoBillingResolutionOrDefault(resolution)
 
-	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)
+	perSecondPrice := s.getSettledVideoUnitPrice(ctx, model, resolution, groupConfig)
 	totalCost := perSecondPrice * float64(durationSeconds) * float64(videoCount)
 
 	if rateMultiplier < 0 {
@@ -2895,97 +3046,6 @@ func (s *BillingService) calculateVideoCost(model string, resolution string, vid
 		ActualCost:  actualCost,
 		BillingMode: string(BillingModeVideo),
 	}
-}
-
-// getImageUnitPrice 获取图片单价
-func (s *BillingService) getImageUnitPrice(model string, imageSize string, groupConfig *ImagePriceConfig) float64 {
-	// 优先使用分组配置的价格
-	if groupConfig != nil {
-		switch imageSize {
-		case "1K":
-			if groupConfig.Price1K != nil {
-				return *groupConfig.Price1K
-			}
-		case "2K":
-			if groupConfig.Price2K != nil {
-				return *groupConfig.Price2K
-			}
-		case "4K":
-			if groupConfig.Price4K != nil {
-				return *groupConfig.Price4K
-			}
-		case "8K":
-			if groupConfig.Price8K != nil {
-				return *groupConfig.Price8K
-			}
-		}
-	}
-
-	// 回退到 LiteLLM 默认价格
-	return s.getDefaultImagePrice(model, imageSize)
-}
-
-func (s *BillingService) getVideoUnitPrice(model string, resolution string, groupConfig *VideoPriceConfig) float64 {
-	// Order: (a) per-model map (b) flat group video_price_* (c) model-aware code defaults.
-	if groupConfig != nil {
-		if price := LookupVideoModelPrice(groupConfig.ModelPrices, model, resolution); price != nil {
-			return *price
-		}
-		switch NormalizeVideoBillingResolutionOrDefault(resolution) {
-		case VideoBillingResolution480P:
-			if groupConfig.Price480P != nil {
-				return *groupConfig.Price480P
-			}
-		case VideoBillingResolution720P:
-			if groupConfig.Price720P != nil {
-				return *groupConfig.Price720P
-			}
-		case VideoBillingResolution1080P:
-			if groupConfig.Price1080P != nil {
-				return *groupConfig.Price1080P
-			}
-		}
-	}
-
-	return s.getDefaultVideoPrice(model, resolution)
-}
-
-// getDefaultImagePrice 获取 LiteLLM 默认图片价格
-func (s *BillingService) getDefaultImagePrice(model string, imageSize string) float64 {
-	if price, ok := getDefaultGrokImagineImagePrice(model, imageSize); ok {
-		return price
-	}
-	if price, ok := getDefaultGeminiNanoBanana3ImagePrice(model, imageSize); ok {
-		return price
-	}
-
-	basePrice := 0.0
-
-	// 从 PricingService 获取 output_cost_per_image
-	if s.pricingService != nil {
-		pricing := s.pricingService.GetModelPricing(model)
-		if pricing != nil && pricing.OutputCostPerImage > 0 {
-			basePrice = pricing.OutputCostPerImage
-		}
-	}
-
-	// 如果没有找到价格，使用硬编码默认值（$0.134，来自 gemini-3-pro-image-preview）
-	if basePrice <= 0 {
-		basePrice = defaultImageGenerationPrice
-	}
-
-	// 2K 尺寸 1.5 倍，4K 尺寸翻倍，8K 尺寸 4 倍
-	if imageSize == "2K" {
-		return basePrice * 1.5
-	}
-	if imageSize == "4K" {
-		return basePrice * 2
-	}
-	if imageSize == "8K" {
-		return basePrice * 4
-	}
-
-	return basePrice
 }
 
 func isGeminiNanoBanana3Model(model string) bool {
@@ -3009,18 +3069,6 @@ func getDefaultGeminiNanoBanana3ImagePrice(model string, imageSize string) (floa
 	default:
 		return 0.0504, true
 	}
-}
-
-func (s *BillingService) getDefaultVideoPrice(model string, resolution string) float64 {
-	if price, ok := getDefaultGrokImagineVideoPrice(model, resolution); ok {
-		return price
-	}
-
-	// The bundled LiteLLM schema does not expose an output video generation price.
-	// Keep the historical model default as the fallback (interpreted as a per-second
-	// rate; today only Grok models reach video billing, so this path is a safety net),
-	// while letting group-level video prices override it independently from image prices.
-	return s.getDefaultImagePrice(model, ImageBillingSize2K)
 }
 
 func getDefaultGrokImagineImagePrice(model string, imageSize string) (float64, bool) {

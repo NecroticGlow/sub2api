@@ -30,7 +30,6 @@ const (
 	BetaRedactThinking              = "redact-thinking-2026-02-12"
 	BetaContextManagement           = "context-management-2025-06-27"
 	BetaThinkingBindingControls     = "thinking-binding-controls-2026-08-01"
-	BetaThinkingDisplayUpdates      = "thinking-display-updates-2026-08-18"
 	BetaMidConversationOutputConfig = "mid-conversation-output-config-2026-07-01"
 	BetaPerTurnControl              = "per-turn-control-2026-07-01"
 	BetaExtendedCacheTTL            = "extended-cache-ttl-2025-04-11"
@@ -196,6 +195,12 @@ var DefaultModels = []Model{
 		CreatedAt:   "2026-05-29T00:00:00Z",
 	},
 	{
+		ID:          "claude-opus-5-6",
+		Type:        "model",
+		DisplayName: "Claude Opus 5.6",
+		CreatedAt:   "2026-12-21T00:00:00Z",
+	},
+	{
 		ID:          "claude-opus-5-5",
 		Type:        "model",
 		DisplayName: "Claude Opus 5.5",
@@ -206,6 +211,12 @@ var DefaultModels = []Model{
 		Type:        "model",
 		DisplayName: "Claude Opus 5",
 		CreatedAt:   "2026-07-25T00:00:00Z",
+	},
+	{
+		ID:          "claude-sonnet-5-6",
+		Type:        "model",
+		DisplayName: "Claude Sonnet 5.6",
+		CreatedAt:   "2026-12-21T00:00:00Z",
 	},
 	{
 		ID:          "claude-sonnet-5-5",

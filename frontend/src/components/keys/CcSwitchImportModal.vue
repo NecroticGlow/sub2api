@@ -81,20 +81,6 @@
           {{ t('keys.ccsImport.codeBuddyDocs') }}
         </a>
       </div>
-
-      <p v-if="app === 'claude-desktop'" data-testid="ccs-desktop-hint" class="text-xs leading-5 text-gray-500 dark:text-gray-400">
-        {{ t('keys.ccsImport.claudeDesktopHint') }}
-      </p>
-
-      <template v-if="app === 'claude' || app === 'claude-desktop'">
-        <div v-for="field in tieredFields" :key="field.key">
-          <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-            {{ t(`keys.ccsImport.${field.key}Model`) }}
-          </label>
-          <Select v-model="field.value.value" :options="modelOptions" searchable creatable
-            :placeholder="t('keys.ccsImport.modelPlaceholder')" />
-        </div>
-      </template>
     </div>
 
     <template #footer>
@@ -140,10 +126,6 @@ const app = ref<CcSwitchApp>('claude')
 const codexTransport = ref<'' | 'http' | 'websocket'>('')
 const providerName = ref('')
 const mainModel = ref('')
-const haikuModel = ref('')
-const sonnetModel = ref('')
-const opusModel = ref('')
-const fableModel = ref('')
 const contextWindow = ref<number>()
 const maxOutputTokens = ref<number>()
 const models = ref<string[]>([])
@@ -153,20 +135,13 @@ let modelsRequestId = 0
 let modelsController: AbortController | null = null
 const platform = computed(() => props.apiKey?.group?.platform || 'anthropic')
 const modelOptions = computed(() => models.value.map(model => ({ value: model, label: model })))
-const minimumVersion = computed(() => ccSwitchMinimumVersion({ app: app.value, platform: platform.value, model: mainModel.value, fableModel: fableModel.value }))
+const minimumVersion = computed(() => ccSwitchMinimumVersion({ app: app.value, platform: platform.value, model: mainModel.value }))
 const needsModelLimits = computed(() => app.value === 'agy' && !!mainModel.value.trim() && requiresAgyModelLimits(mainModel.value))
 const canImport = computed(() => !!mainModel.value.trim()
   && (!needsModelLimits.value || validCcSwitchModelLimits(contextWindow.value, maxOutputTokens.value)))
-const tieredFields = computed(() => [
-  { key: 'haiku', value: haikuModel },
-  { key: 'sonnet', value: sonnetModel },
-  { key: 'opus', value: opusModel },
-  ...(app.value === 'claude-desktop' ? [{ key: 'fable', value: fableModel }] : [])
-])
 const appOptions = computed<{ value: CcSwitchApp; label: string }[]>(() => {
   const options: { value: CcSwitchApp; label: string }[] = [
     { value: 'claude', label: 'Claude Code' },
-    { value: 'claude-desktop', label: 'Claude Desktop' },
     { value: 'codex', label: 'Codex' },
     { value: 'opencode', label: 'OpenCode' },
     { value: 'dsh', label: 'DeepSeek Harness' },
@@ -184,22 +159,10 @@ function resetForm() {
   codexTransport.value = ''
   providerName.value = (props.publicSettings?.site_name || 'sub2api').trim() || 'sub2api'
   mainModel.value = defaultCcSwitchModelForPlatform(platform.value)
-  haikuModel.value = ''
-  sonnetModel.value = ''
-  opusModel.value = ''
-  fableModel.value = ''
   contextWindow.value = undefined
   maxOutputTokens.value = undefined
   models.value = []
   modelsError.value = ''
-}
-
-function pickTieredDefaults() {
-  const find = (value: string) => models.value.find(model => model.toLowerCase().includes(value)) || ''
-  if (!haikuModel.value) haikuModel.value = find('haiku')
-  if (!sonnetModel.value) sonnetModel.value = find('sonnet')
-  if (!opusModel.value) opusModel.value = find('opus')
-  if (!fableModel.value) fableModel.value = find('fable')
 }
 
 function cancelModelsRequest() {
@@ -229,7 +192,6 @@ async function fetchModels() {
       models.value = available
       // Do not overwrite a model manually entered while discovery was pending.
       if (mainModel.value === initialModel && !available.includes(initialModel)) mainModel.value = available[0]
-      pickTieredDefaults()
     } else {
       detail = t('keys.ccsImport.modelsEmpty')
       modelsError.value = t('keys.ccsImport.modelsLoadFailed', { detail })
@@ -290,8 +252,6 @@ async function handleOpen() {
     homepage: window.location.origin, platform: row.group?.platform, app: app.value,
     providerName: providerName.value.trim() || 'sub2api', apiKey: row.key,
     usageScript: buildUsageScript(), model: mainModel.value,
-    haikuModel: haikuModel.value, sonnetModel: sonnetModel.value, opusModel: opusModel.value,
-    fableModel: app.value === 'claude-desktop' ? fableModel.value : undefined,
     contextWindow: contextWindow.value, maxOutputTokens: maxOutputTokens.value,
     codexTransport: codexTransport.value || undefined
   })

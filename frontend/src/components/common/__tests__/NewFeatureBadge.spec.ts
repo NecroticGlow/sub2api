@@ -23,7 +23,11 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['Weekly priority', NEW_FEATURE_NOTICES.weeklyPriority],
+    ['Balance gifts', NEW_FEATURE_NOTICES.giftCredits],
+    ['Web chat workspace', NEW_FEATURE_NOTICES.webChat],
     ['Settings field search', NEW_FEATURE_NOTICES.settingsFieldSearch],
+    ['Account probe monitor', NEW_FEATURE_NOTICES.accountProbeMonitor],
     ['Anthropic Beta allowlists', NEW_FEATURE_NOTICES.betaPolicyAllowlists],
     ['Pelican self tests', NEW_FEATURE_NOTICES.pelicanSelfTests],
     ['Channel funds ledger', NEW_FEATURE_NOTICES.fundsLedger],
@@ -36,6 +40,7 @@ describe('NewFeatureBadge', () => {
     ['Codex video audio', NEW_FEATURE_NOTICES.codexVideoReadAudio],
     ['company teams and white label subsites', NEW_FEATURE_NOTICES.companyCollaboration],
     ['subsite owner console', NEW_FEATURE_NOTICES.subsiteConsole],
+    ['subsite owner announcements', NEW_FEATURE_NOTICES.subsiteAnnouncements],
     ['Announcement subsite audience', NEW_FEATURE_NOTICES.announcementSubsites],
     ["Ollama Cloud", NEW_FEATURE_NOTICES.ollamaCloudPlatform],
     ["Composite account pool", NEW_FEATURE_NOTICES.compositeAccountPool],
@@ -80,6 +85,7 @@ describe('NewFeatureBadge', () => {
     ['Vertex multi-region', NEW_FEATURE_NOTICES.vertexMultiRegion],
     ['OpenAI Videos', NEW_FEATURE_NOTICES.openaiVideos],
     ['API key video read', NEW_FEATURE_NOTICES.apiKeyVideoRead],
+    ['recovering catalog edits after a revision conflict', NEW_FEATURE_NOTICES.pricingDraftRecovery],
     ['8K image pricing', NEW_FEATURE_NOTICES.geminiImage8kPricing],
     ['SearchApi provider', NEW_FEATURE_NOTICES.searchApiProvider],
     ['Rolling restart', NEW_FEATURE_NOTICES.rollingRestart],
@@ -126,12 +132,15 @@ describe('NewFeatureBadge', () => {
     ['Ciallo manual greeting test', NEW_FEATURE_NOTICES.ciallo],
     ['AI operations proposal cancellation', NEW_FEATURE_NOTICES.aiOpsProposalCancel],
     ['400 encrypted history recovery', NEW_FEATURE_NOTICES.openai400OmitEncryptedHistory],
+    ['OpenAI reasoning.id preservation', NEW_FEATURE_NOTICES.openaiPreserveReasoningID],
     ['managed IP whitelist', NEW_FEATURE_NOTICES.ipRiskManagedWhitelist],
     ['IP access records tab', NEW_FEATURE_NOTICES.ipRiskAccessRecords],
     ['team workspace', NEW_FEATURE_NOTICES.teamWorkspace],
     ['team member policy', NEW_FEATURE_NOTICES.teamMemberPolicy],
     ['team access requests', NEW_FEATURE_NOTICES.teamRequests],
     ['team activity', NEW_FEATURE_NOTICES.teamActivity],
+    ['pricing one model across groups', NEW_FEATURE_NOTICES.groupModelPricing],
+    ['reviewing group price changes', NEW_FEATURE_NOTICES.groupPriceReview],
     ['team reporting', NEW_FEATURE_NOTICES.teamReports],
     ['team deposit review', NEW_FEATURE_NOTICES.teamDepositReview],
   ])('keeps %s dismissal shared and persistent across feature announcements', async (_feature, noticeId) => {

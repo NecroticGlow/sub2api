@@ -248,6 +248,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/user/SubsiteCustomersView.vue'),
     meta: { requiresAuth: true, title: 'Customers and settlements', titleKey: 'companySites.customerLedger' }
   },
+  {
+    path: '/my-sites/announcements',
+    name: 'SubsiteAnnouncements',
+    component: () => import('@/views/user/SubsiteAnnouncementsView.vue'),
+    meta: { requiresAuth: true, title: 'Subsite announcements', titleKey: 'companySites.announcements' }
+  },
   {path:'/teams',name:'Teams',component:()=>import('@/views/user/TeamsView.vue'),meta:{requiresAuth:true,title:'Teams',titleKey:'teams.title'}},
   {path:'/teams/invite/:token',name:'TeamInviteAccept',component:()=>import('@/views/user/TeamInviteAcceptView.vue'),meta:{requiresAuth:false,title:'Team invitation',titleKey:'teams.invitePage.title'}},
   {path:'/teams/:id',name:'TeamWorkspace',component:()=>import('@/views/user/TeamWorkspaceView.vue'),meta:{requiresAuth:true,title:'Team',titleKey:'teams.workspace.title'}},
@@ -652,7 +658,13 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/price-catalog',
     name: 'AdminPriceCatalog',
     component: () => import('@/views/admin/PriceCatalogView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: true, title: 'Global model prices', titleKey: 'priceCatalog.title' }
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Global model settings', titleKey: 'priceCatalog.title' }
+  },
+  {
+    path: '/admin/custom-upstream',
+    name: 'AdminCustomUpstream',
+    component: () => import('@/views/admin/CustomUpstreamView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Custom interfaces and rewriting', titleKey: 'customUpstream.title' }
   },
   {
     path: '/admin/channels',
@@ -1030,7 +1042,9 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
-  scrollBehavior(to, _from, savedPosition) {
+  scrollBehavior(to, from, savedPosition) {
+    // The plaza keeps its filters and the open model in the address.
+    if (to.path === '/model-plaza' && from.path === to.path) return false
     // SettingsView waits for its async form and reveals the target tab first.
     if (to.path === '/admin/settings' && settingsLocation(to.query.tab, to.hash).linked) return false
     // Scroll to saved position when using browser back/forward

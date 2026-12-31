@@ -152,6 +152,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       settings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   settings.PasswordResetEnabled,
 		FrontendURL:                                            settings.FrontendURL,
+		FrontendURLAllowlist:                                   settings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  settings.InvitationCodeEnabled,
 		TotpEnabled:                                            settings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -280,6 +281,15 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		TablePageSizeOptions:                                   settings.TablePageSizeOptions,
 		CatfkEnabled:                                           settings.CatfkEnabled,
 		CatfkShopURL:                                           settings.CatfkShopURL,
+		LiandongEnabled:                                        settings.LiandongEnabled,
+		LiandongDisplayName:                                    settings.LiandongDisplayName,
+		LiandongShopURL:                                        settings.LiandongShopURL,
+		LiandongMerchantTokenConfigured:                        settings.LiandongMerchantTokenConfigured,
+		LiandongMerchantCookieConfigured:                       settings.LiandongMerchantCookieConfigured,
+		LiandongProxyID:                                        settings.LiandongProxyID,
+		LiandongProxyURL:                                       service.MaskProxyURL(settings.LiandongProxyURL),
+		LiandongGoodsMap:                                       parseLiandongGoodsMapForDTO(settings.LiandongGoodsMap),
+		LiandongSyncPricing:                                    settings.LiandongSyncPricing,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		DefaultConcurrency:                                     settings.DefaultConcurrency,
@@ -314,6 +324,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AllowUngroupedKeyScheduling:                            settings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     settings.BackendModeEnabled,
 		OpenAITTFTMode:                                         settings.OpenAITTFTMode,
+		OpenAIPreserveReasoningID:                              settings.OpenAIPreserveReasoningID,
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              settings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       settings.EnableCCHSigning,
@@ -345,6 +356,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClaudeCodeClientVersion:                                settings.ClaudeCodeClientVersion,
 		ClaudeCodeClientVersionSynced:                          settings.ClaudeCodeClientVersionSynced,
 		ClaudeCodeVersionAutoSyncEnabled:                       settings.ClaudeCodeVersionAutoSyncEnabled,
+		RetryMode:                                              settings.RetryMode,
 		MinCodexVersion:                                        settings.MinCodexVersion,
 		MaxCodexVersion:                                        settings.MaxCodexVersion,
 		CodexCLIOnlyBlacklist:                                  settings.CodexCLIOnlyBlacklist,
@@ -452,6 +464,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ModelPlazaRequireAuth:        settings.ModelPlazaRequireAuth,
 		PluginManagementEnabled:      settings.PluginManagementEnabled,
 		ModelPlazaPerformanceEnabled: settings.ModelPlazaPerformanceEnabled,
+		ModelPlazaScoresEnabled:      settings.ModelPlazaScoresEnabled,
 		ModelPlazaDescription:        settings.ModelPlazaDescription,
 		ModelPlazaUSDToCNYRate:       settings.ModelPlazaUSDToCNYRate,
 		ModelPlazaCurrency:           settings.ModelPlazaCurrency,
@@ -627,4 +640,12 @@ func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults 
 	data["force_email_on_third_party_signup"] = authSourceDefaults.ForceEmailOnThirdPartySignup
 
 	return data
+}
+
+func parseLiandongGoodsMapForDTO(raw string) []service.LiandongGoodsMapping {
+	items, err := service.ParseLiandongGoodsMap(raw)
+	if err != nil || items == nil {
+		return []service.LiandongGoodsMapping{}
+	}
+	return items
 }

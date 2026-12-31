@@ -123,13 +123,14 @@ func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]a
 	_, degradationExists := extra[service.OAuthDegradationActionExtraKey]
 	_, costGuardExists := extra[service.UpstreamCostGuardExtraKey]
 	_, costGuardStateExists := extra[service.UpstreamCostGuardStateExtraKey]
+	_, providerHoldExists := extra[service.ProviderHoldExtraKey]
 	_, poolGuardStateExists := extra[poolguard.StateKey]
-	if !seedExists && !admissionExists && !degradationExists && !costGuardExists && !costGuardStateExists && !poolGuardStateExists {
+	if !seedExists && !admissionExists && !degradationExists && !costGuardExists && !costGuardStateExists && !providerHoldExists && !poolGuardStateExists {
 		return extra
 	}
 	stripped := make(map[string]any, len(extra)-1)
 	for key, value := range extra {
-		if key == "codex_fingerprint_seed" || key == service.OpenAITwoFAAdmissionExtraKey || key == service.OAuthDegradationActionExtraKey || key == service.UpstreamCostGuardExtraKey || key == service.UpstreamCostGuardStateExtraKey || key == poolguard.StateKey {
+		if key == "codex_fingerprint_seed" || key == service.OpenAITwoFAAdmissionExtraKey || key == service.OAuthDegradationActionExtraKey || key == service.UpstreamCostGuardExtraKey || key == service.UpstreamCostGuardStateExtraKey || key == service.ProviderHoldExtraKey || key == poolguard.StateKey {
 			continue
 		}
 		stripped[key] = value
@@ -168,7 +169,7 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	}
 	client := r.client
 	var tx *dbent.Tx
-	if account != nil && (account.InitialQualityPlan != nil || account.InitialAdmissionPlan != nil || service.InitialUpstreamChannel(ctx) > 0) {
+	if account != nil && (account.InitialQualityPlan != nil || account.InitialAdmissionPlan != nil || service.InitialUpstreamChannel(ctx) > 0 || legacyProviderMemberID(account) > 0) {
 		var err error
 		tx, err = r.client.Tx(ctx)
 		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -179,7 +180,11 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 			client = tx.Client()
 		}
 	}
-	if err := createAccountRecord(ctx, client, account); err != nil {
+	hold, err := lockLegacyProviderHold(ctx, client, account)
+	if err != nil {
+		return err
+	}
+	if err := createAccountRecord(ctx, client, account, hold); err != nil {
 		return err
 	}
 	if tx != nil {
@@ -193,7 +198,7 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	return nil
 }
 
-func createAccountRecord(ctx context.Context, client *dbent.Client, account *service.Account) error {
+func createAccountRecord(ctx context.Context, client *dbent.Client, account *service.Account, hold json.RawMessage) error {
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
@@ -210,9 +215,14 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		}
 	}
 	account.Extra = copyJSONMap(account.Extra)
+	delete(account.Extra, service.CodexVideoReadProbeKey)
 	delete(account.Extra, service.OAuthDegradationActionExtraKey)
 	delete(account.Extra, service.UpstreamCostGuardExtraKey)
 	delete(account.Extra, service.UpstreamCostGuardStateExtraKey)
+	delete(account.Extra, service.ProviderHoldExtraKey)
+	if len(hold) != 0 {
+		account.Extra[service.ProviderHoldExtraKey] = hold
+	}
 	for _, key := range service.UpstreamPoolManagedKeys {
 		delete(account.Extra, key)
 	}
@@ -375,6 +385,10 @@ func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account
 		// Reuse a caller-owned transaction when this repository is already transactional.
 		txClient = r.client
 	}
+	hold, err := lockLegacyProviderHold(ctx, txClient, account)
+	if err != nil {
+		return err
+	}
 	groupIDs := make([]int64, 0, len(groups))
 	for i := range groups {
 		groupIDs = append(groupIDs, groups[i].GroupID)
@@ -386,7 +400,7 @@ func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account
 	if err := validateGatewayGroupBindings(ctx, txClient, account, groupIDs); err != nil {
 		return err
 	}
-	if err := createAccountRecord(ctx, txClient, account); err != nil {
+	if err := createAccountRecord(ctx, txClient, account, hold); err != nil {
 		return err
 	}
 	if len(groups) > 0 {
@@ -950,7 +964,10 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			CASE WHEN $2 = 'deepseek' AND jsonb_typeof(extra) = 'object'
 				AND (platform IS DISTINCT FROM $2 OR type IS DISTINCT FROM $3 OR (`+deepseekToolsBaseChangedSQL("$4::jsonb")+`))
-				THEN extra - 'deepseek_tools_supported' ELSE COALESCE(extra, '{}'::jsonb) END, concurrency
+				THEN extra - 'deepseek_tools_supported'
+				WHEN $2 = 'openai' AND jsonb_typeof(extra) = 'object' AND
+				(platform IS DISTINCT FROM $2 OR type IS DISTINCT FROM $3 OR proxy_id IS DISTINCT FROM $5 OR (`+videoReadCredentialsChangedSQL("$4::jsonb")+`))
+				THEN extra - 'codex_video_read_probe' ELSE COALESCE(extra, '{}'::jsonb) END, concurrency
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -1104,7 +1121,7 @@ func lockAndMergeAccountProbeExtra(
 	// Isolation is server-owned. A normal save must use the latest value read
 	// under this row lock, including absence after a legitimate restoration.
 	// Never revive, erase or replace it from a client/service snapshot.
-	for _, key := range append([]string{service.OAuthDegradationActionExtraKey, service.QualityModelIsolationKey, service.UpstreamCostGuardExtraKey, service.UpstreamCostGuardStateExtraKey}, service.UpstreamPoolManagedKeys...) {
+	for _, key := range append([]string{service.OAuthDegradationActionExtraKey, service.QualityModelIsolationKey, service.UpstreamCostGuardExtraKey, service.UpstreamCostGuardStateExtraKey, service.ProviderHoldExtraKey}, service.UpstreamPoolManagedKeys...) {
 		delete(extra, key)
 		if state, exists := currentExtra[key]; exists {
 			if extra == nil {
@@ -1132,6 +1149,11 @@ func lockAndMergeAccountProbeExtra(
 			state = service.AutoConfigConcurrencyState{Concurrency: account.Concurrency}
 		}
 		extra[service.AutoConfigConcurrencyExtraKey] = state
+	}
+	// A stale settings form must neither overwrite nor fabricate a probe result.
+	delete(extra, service.CodexVideoReadProbeKey)
+	if probe, ok := currentExtra[service.CodexVideoReadProbeKey]; ok && account.AutoProbeCodexVideoRead() && currentExtra[service.CodexVideoReadBridgeExtraKey] == "auto" {
+		extra[service.CodexVideoReadProbeKey] = probe
 	}
 	delete(extra, "deepseek_tools_supported")
 	if supported, ok := currentExtra["deepseek_tools_supported"].(bool); account.Platform == service.PlatformDeepseek && ok {
@@ -1346,8 +1368,11 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 			credentials = $1::jsonb,
 			extra = CASE
 				WHEN jsonb_typeof(extra) IS DISTINCT FROM 'object' THEN extra
-				ELSE (SELECT CASE WHEN platform = 'deepseek' AND (`+deepseekToolsBaseChangedSQL("$1::jsonb")+`)
-					THEN cleaned - 'deepseek_tools_supported' ELSE cleaned END
+				ELSE (SELECT CASE WHEN platform = 'openai' AND (`+videoReadCredentialsChangedSQL("$1::jsonb")+`)
+					THEN cleaned - 'codex_video_read_probe'
+					ELSE CASE WHEN platform = 'deepseek' AND (`+deepseekToolsBaseChangedSQL("$1::jsonb")+`)
+						THEN cleaned - 'deepseek_tools_supported' ELSE cleaned END
+					END
 					FROM (SELECT CASE
 				-- 正确性依赖（非防御）：OpenCode 分支必须先于 Ollama 分支求值。两分支
 				-- 的 WHEN 并不互斥：Ollama 分支的守卫是宽谓词——NOT(ollamaMatch(old)
@@ -1867,7 +1892,7 @@ func upstreamBillingRateSortExpression(extra string) string {
 		foreignPlatforms[i] = pq.QuoteLiteral(id)
 	}
 	conversion := "CASE WHEN " + newAPIGroup + " AND " + dbaccount.Table + "." + dbaccount.FieldPlatform + " IN (" + strings.Join(foreignPlatforms, ",") + ")" +
-		" AND (" + extra + " -> 'new_api_apply_usd_rate') IS DISTINCT FROM 'false'::jsonb THEN 7 ELSE 1 END"
+		" AND (" + extra + " -> 'new_api_apply_usd_rate') = 'true'::jsonb THEN 7 ELSE 1 END"
 	legacySnapshot := "jsonb_typeof(" + resolvedJSON + ") IS NULL AND jsonb_typeof(" + peakEnabledJSON + ") IS NULL"
 
 	return "CASE WHEN " + status + " IN ('ok', 'failed') AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
@@ -3216,6 +3241,34 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 	return true, nil
 }
 
+// ClearAnthropicOAuthRateLimitIfObserved clears exactly the Anthropic OAuth
+// account-level rate-limit generation observed by a successful usage refresh.
+func (r *accountRepository) ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	updated, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.PlatformEQ(service.PlatformAnthropic),
+			dbaccount.TypeEQ(service.AccountTypeOAuth),
+			dbaccount.RateLimitedAtEQ(observedLimitedAt),
+			dbaccount.RateLimitResetAtEQ(observedResetAt),
+		).
+		ClearRateLimitedAt().
+		ClearRateLimitResetAt().
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	if updated == 0 {
+		r.syncSchedulerAccountSnapshot(ctx, id)
+		return false, nil
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue Anthropic rate-limit clear failed: account=%d err=%v", id, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 // SetRateLimitedIfUnchanged atomically applies a rate-limit reset only while the
 // account still carries exactly the generation the caller observed: its
 // UpdatedAt row version, its RateLimitedAt and its RateLimitResetAt (nil means
@@ -3910,6 +3963,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	// available to the dedicated isolation owner.
 	delete(updates.Extra, service.QualityModelIsolationKey)
 	delete(updates.Extra, "deepseek_tools_supported")
+	delete(updates.Extra, service.CodexVideoReadProbeKey)
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
@@ -4174,6 +4228,22 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(caseBranches) > 0 {
 			extraExpression = "CASE" + strings.Join(caseBranches, "") + " ELSE " + extraExpression + " END"
+		}
+		var videoChanged []string
+		if _, changesKey := updates.Credentials["api_key"]; changesKey || changesBaseURL {
+			videoChanged = append(videoChanged, videoReadCredentialsChangedSQL("(COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb)"))
+		}
+		if ollamaProxyIdentityChanged != "" {
+			videoChanged = append(videoChanged, ollamaProxyIdentityChanged)
+		}
+		if mode, edited := updates.Extra[service.CodexVideoReadBridgeExtraKey]; edited && mode != "auto" {
+			videoChanged = append(videoChanged, "TRUE")
+		}
+		if len(videoChanged) > 0 {
+			// This cleanup is independent of the OpenCode/Ollama policy, including on mounted OpenAI accounts.
+			extraExpression = "(WITH video_config AS (SELECT (" + extraExpression + ") AS merged) " +
+				"SELECT CASE WHEN platform = 'openai' AND jsonb_typeof(extra) = 'object' AND (" + strings.Join(videoChanged, " OR ") +
+				") THEN merged - 'codex_video_read_probe' ELSE merged END FROM video_config)"
 		}
 		if deepseekBaseEdited {
 			newCredentials := "(COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb)"

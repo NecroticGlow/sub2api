@@ -47,6 +47,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
 	FrontendURL                         string                       `json:"frontend_url"`
+	FrontendURLAllowlist                *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled               bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                         bool                         `json:"totp_enabled"`             // TOTP 双因素认证
 	PasskeyEnabled                      *bool                        `json:"passkey_enabled"`          // Passkey 登录（省略=保持现值）
@@ -180,23 +181,34 @@ type UpdateSettingsRequest struct {
 	GoogleOAuthFrontendRedirectURL string `json:"google_oauth_frontend_redirect_url"`
 
 	// OEM设置
-	SiteName                    string                `json:"site_name"`
-	SiteLogo                    string                `json:"site_logo"`
-	SiteSubtitle                string                `json:"site_subtitle"`
-	APIBaseURL                  string                `json:"api_base_url"`
-	ContactInfo                 string                `json:"contact_info"`
-	DocURL                      string                `json:"doc_url"`
-	HomeContent                 string                `json:"home_content"`
-	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
-	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
-	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
-	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
-	TableDefaultPageSize        int                   `json:"table_default_page_size"`
-	TablePageSizeOptions        []int                 `json:"table_page_size_options"`
-	CatfkEnabled                *bool                 `json:"catfk_enabled"`
-	CatfkShopURL                *string               `json:"catfk_shop_url"`
-	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
-	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
+	SiteName                    string                          `json:"site_name"`
+	SiteLogo                    string                          `json:"site_logo"`
+	SiteSubtitle                string                          `json:"site_subtitle"`
+	APIBaseURL                  string                          `json:"api_base_url"`
+	ContactInfo                 string                          `json:"contact_info"`
+	DocURL                      string                          `json:"doc_url"`
+	HomeContent                 string                          `json:"home_content"`
+	CompactHomeEnabled          bool                            `json:"compact_home_enabled"`
+	HideCcsImportButton         bool                            `json:"hide_ccs_import_button"`
+	PurchaseSubscriptionEnabled *bool                           `json:"purchase_subscription_enabled"`
+	PurchaseSubscriptionURL     *string                         `json:"purchase_subscription_url"`
+	TableDefaultPageSize        int                             `json:"table_default_page_size"`
+	TablePageSizeOptions        []int                           `json:"table_page_size_options"`
+	CatfkEnabled                *bool                           `json:"catfk_enabled"`
+	CatfkShopURL                *string                         `json:"catfk_shop_url"`
+	LiandongEnabled             *bool                           `json:"liandong_enabled"`
+	LiandongDisplayName         *string                         `json:"liandong_display_name"`
+	LiandongShopURL             *string                         `json:"liandong_shop_url"`
+	LiandongMerchantToken       *string                         `json:"liandong_merchant_token"`
+	LiandongClearMerchantToken  bool                            `json:"liandong_clear_merchant_token"`
+	LiandongMerchantCookie      *string                         `json:"liandong_merchant_cookie"`
+	LiandongClearMerchantCookie bool                            `json:"liandong_clear_merchant_cookie"`
+	LiandongProxyID             *int64                          `json:"liandong_proxy_id"`
+	LiandongProxyURL            *string                         `json:"liandong_proxy_url"`
+	LiandongGoodsMap            *[]service.LiandongGoodsMapping `json:"liandong_goods_map"`
+	LiandongSyncPricing         *bool                           `json:"liandong_sync_pricing"`
+	CustomMenuItems             *[]dto.CustomMenuItem           `json:"custom_menu_items"`
+	CustomEndpoints             *[]dto.CustomEndpoint           `json:"custom_endpoints"`
 
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
@@ -276,6 +288,7 @@ type UpdateSettingsRequest struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         *string   `json:"openai_ttft_mode"`
+	OpenAIPreserveReasoningID              *bool     `json:"openai_preserve_reasoning_id"`
 	EnableFingerprintUnification           *bool     `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              *bool     `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       *bool     `json:"enable_cch_signing"`
@@ -301,6 +314,7 @@ type UpdateSettingsRequest struct {
 	ClaudeCodeVersionAutoSyncEnabled       *bool     `json:"claude_code_version_auto_sync_enabled"`
 
 	// codex_cli_only 加固（global-only）
+	RetryMode                            string `json:"retry_mode"`
 	MinCodexVersion                      string `json:"min_codex_version"`
 	MaxCodexVersion                      string `json:"max_codex_version"`
 	CodexCLIOnlyBlacklist                string `json:"codex_cli_only_blacklist"`
@@ -413,6 +427,7 @@ type UpdateSettingsRequest struct {
 	ModelPlazaMode               string                              `json:"model_plaza_mode"`
 	ModelPlazaRequireAuth        *bool                               `json:"model_plaza_require_auth"`
 	ModelPlazaPerformanceEnabled bool                                `json:"model_plaza_performance_enabled"`
+	ModelPlazaScoresEnabled      bool                                `json:"model_plaza_scores_enabled"`
 	ModelPlazaDescription        *string                             `json:"model_plaza_description"`
 	ModelPlazaUSDToCNYRate       *float64                            `json:"model_plaza_usd_to_cny_rate" binding:"omitempty,gt=0"`
 	ModelPlazaCurrency           *service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
@@ -576,6 +591,9 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 }
 
 func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
+	req.LiandongMerchantToken = nil
+	req.LiandongMerchantCookie = nil
+	req.LiandongProxyURL = nil
 	req.QQConnectAppKey = nil
 	req.ResendAPIKeyChanged = strings.TrimSpace(req.ResendAPIKey) != ""
 	req.ResendAPIKey = ""
@@ -693,6 +711,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		req.ModelPlazaPerformanceEnabled = previousSettings.ModelPlazaPerformanceEnabled
 	} else if string(sentFields[service.SettingKeyModelPlazaPerformanceEnabled]) == "null" {
 		response.BadRequest(c, "model_plaza_performance_enabled must be a boolean")
+		return
+	}
+	if _, skip := omitted[service.SettingKeyModelPlazaScoresEnabled]; skip {
+		req.ModelPlazaScoresEnabled = previousSettings.ModelPlazaScoresEnabled
+	} else if string(sentFields[service.SettingKeyModelPlazaScoresEnabled]) == "null" {
+		response.BadRequest(c, "model_plaza_scores_enabled must be a boolean")
 		return
 	}
 	if _, skip := omitted[service.SettingKeyModelPlazaMode]; skip {
@@ -1567,6 +1591,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	frontendURLAllowlist := append([]string(nil), previousSettings.FrontendURLAllowlist...)
+	if req.FrontendURLAllowlist != nil {
+		normalizedAllowlist, err := config.NormalizeFrontendURLAllowlist(*req.FrontendURLAllowlist)
+		if err != nil {
+			response.BadRequest(c, "Frontend URL allowlist invalid: "+err.Error())
+			return
+		}
+		frontendURLAllowlist = normalizedAllowlist
+	} else {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	// 自定义菜单项验证
 	const (
@@ -1588,6 +1623,98 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			response.BadRequest(c, "Invalid Catfk shop URL")
 			return
 		}
+	}
+	liandongEnabled := previousSettings.LiandongEnabled
+	if req.LiandongEnabled != nil {
+		liandongEnabled = *req.LiandongEnabled
+	}
+	liandongDisplayName := previousSettings.LiandongDisplayName
+	if req.LiandongDisplayName != nil {
+		liandongDisplayName = strings.TrimSpace(*req.LiandongDisplayName)
+		if len([]rune(liandongDisplayName)) > 32 {
+			response.BadRequest(c, "Liandong display name is too long (max 32 characters)")
+			return
+		}
+	}
+	liandongShopURL := previousSettings.LiandongShopURL
+	if req.LiandongShopURL != nil {
+		rawShop := strings.TrimSuffix(strings.TrimSpace(*req.LiandongShopURL), "/")
+		if rawShop == "" {
+			liandongShopURL = ""
+		} else {
+			canonical, _, _, _, err := service.ParseLiandongShopURL(rawShop)
+			if err != nil {
+				response.BadRequest(c, "Invalid Liandong shop URL")
+				return
+			}
+			liandongShopURL = canonical
+		}
+	}
+	liandongMerchantToken := previousSettings.LiandongMerchantToken
+	liandongMerchantCookie := previousSettings.LiandongMerchantCookie
+	if service.LiandongShopOriginChanged(previousSettings.LiandongShopURL, liandongShopURL) {
+		liandongMerchantToken = ""
+		liandongMerchantCookie = ""
+	}
+	if req.LiandongClearMerchantToken {
+		liandongMerchantToken = ""
+	} else if req.LiandongMerchantToken != nil && strings.TrimSpace(*req.LiandongMerchantToken) != "" {
+		tok := strings.TrimSpace(*req.LiandongMerchantToken)
+		if len(tok) > 2048 || strings.ContainsAny(tok, "\r\n") {
+			response.BadRequest(c, "Invalid Liandong merchant token")
+			return
+		}
+		liandongMerchantToken = tok
+	}
+	if req.LiandongClearMerchantCookie {
+		liandongMerchantCookie = ""
+	} else if req.LiandongMerchantCookie != nil && strings.TrimSpace(*req.LiandongMerchantCookie) != "" {
+		ck := strings.TrimSpace(*req.LiandongMerchantCookie)
+		if len(ck) > 8192 || strings.ContainsAny(ck, "\r\n") {
+			response.BadRequest(c, "Invalid Liandong merchant cookie")
+			return
+		}
+		liandongMerchantCookie = ck
+	}
+	liandongProxyID := previousSettings.LiandongProxyID
+	if req.LiandongProxyID != nil {
+		if *req.LiandongProxyID < 0 {
+			response.BadRequest(c, "Invalid Liandong proxy ID")
+			return
+		}
+		liandongProxyID = *req.LiandongProxyID
+	}
+	liandongProxyURL := previousSettings.LiandongProxyURL
+	if req.LiandongProxyURL != nil {
+		rawProxy := strings.TrimSpace(*req.LiandongProxyURL)
+		if rawProxy == "" {
+			liandongProxyURL = ""
+		} else if service.IsMaskedProxyURL(rawProxy) {
+			if liandongProxyURL == "" {
+				response.BadRequest(c, "Missing stored Liandong proxy URL")
+				return
+			}
+		} else {
+			normalized, err := service.ValidateLiandongProxyURL(rawProxy)
+			if err != nil {
+				response.BadRequest(c, "Invalid Liandong proxy URL")
+				return
+			}
+			liandongProxyURL = normalized
+		}
+	}
+	liandongGoodsMap := previousSettings.LiandongGoodsMap
+	if req.LiandongGoodsMap != nil {
+		norm, err := service.NormalizeLiandongGoodsMap(*req.LiandongGoodsMap)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		liandongGoodsMap = service.EncodeLiandongGoodsMap(norm)
+	}
+	liandongSyncPricing := previousSettings.LiandongSyncPricing
+	if req.LiandongSyncPricing != nil {
+		liandongSyncPricing = *req.LiandongSyncPricing
 	}
 	customMenuJSON := previousSettings.CustomMenuItems
 	if req.CustomMenuItems != nil {
@@ -1804,6 +1931,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// codex_cli_only 加固：最低/最高 Codex 版本（空=禁用，或合法 semver；max>=min）
+	if _, sent := sentFields[service.SettingKeyRetryMode]; !sent {
+		req.RetryMode = previousSettings.RetryMode
+	} else if !service.ValidRetryMode(req.RetryMode) {
+		response.BadRequest(c, "retry_mode must be off, safe or full")
+		return
+	}
 	if req.MinCodexVersion != "" && !semverPattern.MatchString(req.MinCodexVersion) {
 		response.Error(c, http.StatusBadRequest, "min_codex_version must be empty or a valid semver (e.g. 0.141.0)")
 		return
@@ -1871,6 +2004,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                    req.PromoCodeEnabled,
 		PasswordResetEnabled:                req.PasswordResetEnabled,
 		FrontendURL:                         req.FrontendURL,
+		FrontendURLAllowlist:                frontendURLAllowlist,
 		InvitationCodeEnabled:               req.InvitationCodeEnabled,
 		TotpEnabled:                         req.TotpEnabled,
 		PasskeyEnabled:                      passkeyEnabled,
@@ -2000,6 +2134,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TablePageSizeOptions:                   req.TablePageSizeOptions,
 		CatfkEnabled:                           catfkEnabled,
 		CatfkShopURL:                           catfkShopURL,
+		LiandongEnabled:                        liandongEnabled,
+		LiandongDisplayName:                    liandongDisplayName,
+		LiandongShopURL:                        liandongShopURL,
+		LiandongMerchantToken:                  liandongMerchantToken,
+		LiandongMerchantTokenConfigured:        liandongMerchantToken != "",
+		LiandongMerchantCookie:                 liandongMerchantCookie,
+		LiandongMerchantCookieConfigured:       liandongMerchantCookie != "",
+		LiandongProxyID:                        liandongProxyID,
+		LiandongProxyURL:                       liandongProxyURL,
+		LiandongGoodsMap:                       liandongGoodsMap,
+		LiandongSyncPricing:                    liandongSyncPricing,
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
@@ -2232,6 +2377,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.OpenAITTFTMode
 		}(),
+		OpenAIPreserveReasoningID: boolValueOrDefault(req.OpenAIPreserveReasoningID, previousSettings.OpenAIPreserveReasoningID),
 		EnableMetadataPassthrough: func() bool {
 			if req.EnableMetadataPassthrough != nil {
 				return *req.EnableMetadataPassthrough
@@ -2397,6 +2543,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ClaudeCodeVersionAutoSyncEnabled
 		}(),
+		RetryMode:             req.RetryMode,
 		MinCodexVersion:       strings.TrimSpace(req.MinCodexVersion),
 		MaxCodexVersion:       strings.TrimSpace(req.MaxCodexVersion),
 		CodexCLIOnlyBlacklist: strings.TrimSpace(req.CodexCLIOnlyBlacklist),
@@ -2656,6 +2803,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}(),
 		ModelPlazaMode:               req.ModelPlazaMode,
 		ModelPlazaPerformanceEnabled: req.ModelPlazaPerformanceEnabled,
+		ModelPlazaScoresEnabled:      req.ModelPlazaScoresEnabled,
 		ModelPlazaRequireAuth: func() bool {
 			if req.ModelPlazaRequireAuth != nil {
 				return *req.ModelPlazaRequireAuth
@@ -2910,6 +3058,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                   updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  updatedSettings.InvitationCodeEnabled,
 		TotpEnabled:                                            updatedSettings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -3038,6 +3187,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
 		CatfkEnabled:                                           updatedSettings.CatfkEnabled,
 		CatfkShopURL:                                           updatedSettings.CatfkShopURL,
+		LiandongEnabled:                                        updatedSettings.LiandongEnabled,
+		LiandongDisplayName:                                    updatedSettings.LiandongDisplayName,
+		LiandongShopURL:                                        updatedSettings.LiandongShopURL,
+		LiandongMerchantTokenConfigured:                        updatedSettings.LiandongMerchantTokenConfigured,
+		LiandongMerchantCookieConfigured:                       updatedSettings.LiandongMerchantCookieConfigured,
+		LiandongProxyID:                                        updatedSettings.LiandongProxyID,
+		LiandongProxyURL:                                       service.MaskProxyURL(updatedSettings.LiandongProxyURL),
+		LiandongGoodsMap:                                       parseLiandongGoodsMapForDTO(updatedSettings.LiandongGoodsMap),
+		LiandongSyncPricing:                                    updatedSettings.LiandongSyncPricing,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
@@ -3066,6 +3224,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		MaxClaudeCodeVersion:                                   updatedSettings.MaxClaudeCodeVersion,
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     updatedSettings.BackendModeEnabled,
+		OpenAITTFTMode:                                         updatedSettings.OpenAITTFTMode,
+		OpenAIPreserveReasoningID:                              updatedSettings.OpenAIPreserveReasoningID,
 		EnableFingerprintUnification:                           updatedSettings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              updatedSettings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       updatedSettings.EnableCCHSigning,
@@ -3097,6 +3257,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClaudeCodeClientVersion:                                updatedSettings.ClaudeCodeClientVersion,
 		ClaudeCodeClientVersionSynced:                          updatedSettings.ClaudeCodeClientVersionSynced,
 		ClaudeCodeVersionAutoSyncEnabled:                       updatedSettings.ClaudeCodeVersionAutoSyncEnabled,
+		RetryMode:                                              updatedSettings.RetryMode,
 		MinCodexVersion:                                        updatedSettings.MinCodexVersion,
 		MaxCodexVersion:                                        updatedSettings.MaxCodexVersion,
 		CodexCLIOnlyBlacklist:                                  updatedSettings.CodexCLIOnlyBlacklist,
@@ -3199,6 +3360,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ModelPlazaMode:               updatedSettings.ModelPlazaMode,
 		ModelPlazaRequireAuth:        updatedSettings.ModelPlazaRequireAuth,
 		ModelPlazaPerformanceEnabled: updatedSettings.ModelPlazaPerformanceEnabled,
+		ModelPlazaScoresEnabled:      updatedSettings.ModelPlazaScoresEnabled,
 		ModelPlazaDescription:        updatedSettings.ModelPlazaDescription,
 		ModelPlazaUSDToCNYRate:       updatedSettings.ModelPlazaUSDToCNYRate,
 		ModelPlazaCurrency:           updatedSettings.ModelPlazaCurrency,

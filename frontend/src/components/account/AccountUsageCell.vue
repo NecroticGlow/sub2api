@@ -120,13 +120,6 @@
       <div v-else class="space-y-1">
         <div class="text-xs text-gray-400">-</div>
       </div>
-      <ClaudeQuotaResetCell
-        v-if="account.type === 'oauth'"
-        :account="account"
-        :credits="usageInfo?.claude_reset_credits"
-        @account-updated="emit('account-updated', $event)"
-        @reset-completed="loadActiveUsage"
-      />
     </template>
 
     <!-- OpenAI Codex accounts: ticket status; usage querying remains OAuth-only. -->
@@ -833,7 +826,6 @@ import UsageProgressBar from './UsageProgressBar.vue'
 import CodexOverdraftStatus from './CodexOverdraftStatus.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import OpenAIQuotaResetCell from './OpenAIQuotaResetCell.vue'
-import ClaudeQuotaResetCell from './ClaudeQuotaResetCell.vue'
 import GrokQuotaProbeCell from './GrokQuotaProbeCell.vue'
 import CNProviderQuotaCell from './CNProviderQuotaCell.vue'
 import CNProviderBalanceCell from './CNProviderBalanceCell.vue'
@@ -1148,6 +1140,7 @@ const antigravity3ImageUsageFromAPI = computed(() =>
 // Claude from API (all Claude model variants)
 const antigravityClaudeUsageFromAPI = computed(() =>
   getAntigravityUsageFromAPI([
+    'claude-fable-5-1',
     'claude-fable-5',
     'claude-sonnet-4-5', 'claude-opus-4-5-thinking',
     'claude-sonnet-4-6', 'claude-opus-4-6', 'claude-opus-4-6-thinking',
@@ -1943,7 +1936,7 @@ watch(usageRefreshKey, (nextKey, prevKey) => {
   }
 
   if (isBatchManaged.value) {
-    requestParentBatchUsage(props.account.platform === 'openai' ? { force: true } : undefined)
+    requestParentBatchUsage()
     return
   }
 

@@ -15,6 +15,11 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (result *http.Response, resultErr error) {
+	if account.upstreamRoute != nil && request.Context().Value(upstreamRouteSentKey{}) == nil {
+		return sendUpstreamRoute(account, request, s.cfg, s.validateUpstreamBaseURL, func(routed *http.Request) (*http.Response, error) {
+			return s.doOpenAIUpstream(routed, proxyURL, account)
+		})
+	}
 	if account.RequiresFixedEgress() {
 		if err := account.ValidateInitialProxy(); err != nil {
 			return nil, err
@@ -104,9 +109,16 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			return nil, err
 		}
 		observeAttempt := s.observePriorityAttempt(request, account)
+		request, groupGuard := guardGroupFailoverAttempt(request)
+		if groupGuard != nil && groupGuard.ctx.Err() != nil {
+			resp, err := groupGuard.finish(nil, context.Cause(groupGuard.ctx))
+			APIKeyGroupFailoverFromContext(request.Context()).observeUpstreamResult(request.Context(), resp, err)
+			return resp, err
+		}
 		resp, err := sendWithFailover(request, account, func(req *http.Request) (*http.Response, error) {
 			return s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 		})
+		resp, err = groupGuard.finish(resp, err)
 		APIKeyGroupFailoverFromContext(request.Context()).observeUpstreamResult(request.Context(), resp, err)
 		observeAttempt(resp, err)
 		if err == nil && resp != nil && resp.StatusCode == http.StatusUnauthorized && s.excelOAuthReauth != nil {

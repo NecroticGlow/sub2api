@@ -58,9 +58,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import GroupBadge from '@/components/common/GroupBadge.vue'
+import GroupBadge from '@/components/common/UserGroupBadge.vue'
 import type { Group, GroupPlatform } from '@/types'
-import { platformLabel } from '@/utils/platformColors'
+import { platformLabel, userPlatform } from '@/utils/userPlatformColors'
 
 const props = withDefaults(defineProps<{
   modelValue: number[]
@@ -74,13 +74,13 @@ const { t } = useI18n()
 const platform = ref<GroupPlatform | ''>('')
 const sortOrder = ref<'default' | 'asc' | 'desc'>('default')
 const availableGroups = computed(() => props.groups.filter(group => group.id !== props.primaryGroupId))
-const platforms = computed(() => [...new Set(availableGroups.value.map(group => group.platform))])
+const platforms = computed(() => [...new Set(availableGroups.value.map(group => userPlatform(group.platform)))])
 const selectedIDs = computed(() => new Set([
   ...props.modelValue,
   ...(props.primaryGroupId === null ? [] : [props.primaryGroupId])
 ]))
 const visibleGroups = computed(() => {
-  const result = availableGroups.value.filter(group => !platform.value || group.platform === platform.value)
+  const result = availableGroups.value.filter(group => !platform.value || userPlatform(group.platform) === platform.value)
   if (sortOrder.value === 'default') return result
   const direction = sortOrder.value === 'asc' ? 1 : -1
   // Match the displayed personal rate, including a valid zero multiplier.

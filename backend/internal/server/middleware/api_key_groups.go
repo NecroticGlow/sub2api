@@ -95,6 +95,9 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 	if key == nil || c.IsAborted() {
 		return nil, nil
 	}
+	if target, ok := c.Request.Context().Value(webChatGroupKey{}).(webChatGroup); ok {
+		return pinWebChatGroup(c, keys, key, target)
+	}
 	if groupID, self := service.PelicanSelfTarget(c.Request.Context(), key); self {
 		if _, penalized := c.Get("security_penalty.original_group_id"); !penalized && groupID > 0 {
 			pinned, pinErr := keys.PinAPIKeyGroup(c.Request.Context(), key, groupID)
@@ -168,10 +171,11 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 		models = nil
 	}
 	path := c.Request.URL.Path
-	if strings.Contains(path, "/images/") {
+	customAPI := service.IsCustomAPIPath(path)
+	if !customAPI && strings.Contains(path, "/images/") {
 		kind = "image"
 	}
-	if strings.Contains(path, "/videos") {
+	if !customAPI && strings.Contains(path, "/videos") {
 		kind = "video"
 	}
 	checkBilling := cfg.RunMode != config.RunModeSimple && c.Request.Method != http.MethodGet && !strings.HasSuffix(path, "/count_tokens")
@@ -215,8 +219,12 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 			return nil, service.ErrGroupNotAllowed
 		}
 	}
+	messagesRoute := path == "/v1/messages" || path == "/v1/messages/count_tokens" || path == "/messages/count_tokens"
 	accepts := func(candidate *service.APIKey) bool {
 		group := candidate.Group
+		if messagesRoute && group.Platform == service.PlatformOpenAI && !group.AllowMessagesDispatch {
+			return false
+		}
 		if failover.Excludes(group.ID) || (failover.Retrying() && group.Platform != service.PlatformOpenAI) {
 			return false
 		}
@@ -234,6 +242,9 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 			return false
 		}
 		if google && !groupAllowsGooglePlatform(path, group) {
+			return false
+		}
+		if customAPI && group.Platform != service.PlatformOpenAI && group.Platform != service.PlatformComposite {
 			return false
 		}
 		if strings.HasPrefix(path, "/antigravity/") && group.Platform != service.PlatformAntigravity {

@@ -124,7 +124,7 @@ func (l *OpenAIWSIngressLease) Release() {
 		if l.refreshDone != nil {
 			<-l.refreshDone
 		}
-		if l.cache == nil || l.apiKeyID <= 0 || l.leaseID == "" {
+		if l.cache == nil || l.apiKeyID == 0 || l.leaseID == "" {
 			return
 		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), openAIWSIngressLeaseOperationTO)
@@ -273,10 +273,25 @@ func NewConcurrencyService(cache ConcurrencyCache) *ConcurrencyService {
 // AcquireOpenAIWSIngressLease atomically reserves one live ingress connection
 // for an API key. A non-positive limit explicitly disables this protection.
 func (s *ConcurrencyService) AcquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
+	if apiKeyID < 0 {
+		apiKeyID = 0
+	}
+	return s.acquireOpenAIWSIngressLease(ctx, apiKeyID, maxConnections)
+}
+
+// User leases occupy a disjoint cache namespace. Public callers always pass positive IDs.
+func (s *ConcurrencyService) AcquireOpenAIWSUserIngressLease(ctx context.Context, userID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
+	if userID < 0 {
+		userID = 0
+	}
+	return s.acquireOpenAIWSIngressLease(ctx, -userID, maxConnections)
+}
+
+func (s *ConcurrencyService) acquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
 	if maxConnections <= 0 {
 		return nil, true, nil
 	}
-	if s == nil || s.cache == nil || apiKeyID <= 0 {
+	if s == nil || s.cache == nil || apiKeyID == 0 {
 		return nil, false, errors.New("openai websocket ingress lease cache is unavailable")
 	}
 	cache, ok := s.cache.(OpenAIWSIngressLeaseCache)
@@ -416,9 +431,8 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 		}
 	}
 	// If maxConcurrency is 0 or negative, no limit
-	// A stale scheduler snapshot may still carry the concurrency from before an
-	// AI action. Recheck the shared authority before admitting a new slot; never
-	// enlarge a caller's stricter bound or interrupt an already-held request.
+	// Recheck live controls before granting a slot to a stale or queued
+	// candidate, without enlarging its limit or interrupting an existing slot.
 	if reader, ok := s.performancePauses.(interface {
 		AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
 	}); ok {
@@ -427,7 +441,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			return nil, err
 		}
 		if current, exists := runtime[accountID]; exists {
-			if current.Paused {
+			if current.Paused || current.ProviderHeld {
 				return &AcquireResult{Acquired: false}, nil
 			}
 			if current.Concurrency > 0 && (maxConcurrency <= 0 || current.Concurrency < maxConcurrency) {

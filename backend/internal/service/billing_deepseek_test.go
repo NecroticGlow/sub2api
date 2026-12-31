@@ -44,6 +44,22 @@ func TestDeepSeekPricingUsesOfficialRates(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepSeekWalletDoesNotConvertSiteRatesTwice(t *testing.T) {
+	svc := newTestBillingService()
+	ctx := withBillingSettlement(t.Context(), BillingSettlementConfig{Currency: "CNY", USDToCNYRate: 7})
+	for model, expected := range map[string]float64{
+		"deepseek-v4.1-flash": 1.05,
+		"deepseek-v4-flash":   1.54,
+		"deepseek-v4-pro":     4.62,
+	} {
+		p, err := svc.GetModelPricing(model)
+		require.NoError(t, err)
+		require.Equal(t, "CNY", p.OriginalCurrency())
+		require.InEpsilon(t, expected, svc.SettlePrice(ctx, p.InputPricePerToken*1e6, p.OriginalCurrency()), 1e-12, model)
+	}
+}
+
 func TestDeepSeekPricingOverridesStaleDynamicCatalog(t *testing.T) {
 	stale := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"deepseek-v4-pro": {

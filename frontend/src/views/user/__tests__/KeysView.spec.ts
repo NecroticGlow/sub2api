@@ -98,6 +98,12 @@ const messages: Record<string, string> = {
   'keys.dailyResetIn': 'Resets in {time}',
 }
 
+vi.mock('@/api/client', () => ({ apiClient: { get: vi.fn().mockResolvedValue({ data: { enabled: false } }) } }))
+
+vi.mock('@/api/keys', () => ({
+  keysAPI: { getModels: async () => ({ data: [{ id: 'gemini-4-neon' }] }) }
+}))
+
 vi.mock('@/api', () => ({
   keysAPI: {
     list: listKeys,
@@ -297,7 +303,6 @@ const mountView = async (realTable = false, realDatePicker = false) => {
         UseKeyModal: true,
         BulkEditKeysModal: true,
         ApiKeyModelPolicyDialog: true,
-        EndpointPopover: true,
         GroupBadge: realTable ? false : {
           name: 'GroupBadge',
           props: ['name', 'rateMultiplier', 'userRateMultiplier'],
@@ -390,6 +395,27 @@ describe('user KeysView column settings', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
+  it('shows and copies the current origin for a branded subsite with no configured API base', async () => {
+    getPublicSettings.mockResolvedValue({ subsite_id: 7, api_base_url: '', custom_endpoints: [] })
+    const wrapper = await mountView()
+    const address = wrapper.get('code[role="button"]')
+    expect(address.text()).toBe(window.location.origin)
+    await address.trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith(window.location.origin, 'keys.endpoints.copied')
+  })
+
+  it('keeps main-site endpoint visibility and custom addresses unchanged', async () => {
+    expect((await mountView()).find('code[role="button"]').exists()).toBe(false)
+    getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://api.example.test/gateway',
+      custom_endpoints: [{ name: 'Backup', endpoint: 'https://backup.example.test' }]
+    })
+    const wrapper = await mountView()
+    expect(wrapper.findAll('code[role="button"]').map(item => item.text())).toEqual([
+      'https://api.example.test/gateway', 'https://backup.example.test'
+    ])
+  })
+
   it('returns from the existing create form to the hub with only the created ID', async () => {
     connectNavigation.query = { create: '1', returnTo: 'connect' }
     const wrapper = await mountView()
@@ -433,6 +459,25 @@ describe('user KeysView column settings', () => {
     expect(url.searchParams.get('responses')).toBe('https://gateway.example/relay/v1')
     expect(showInfo).toHaveBeenCalledWith('keys.magpieImport.openHelp', 6500)
     expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('waits for group metadata before importing a mixed key into Magpie', async () => {
+    const pending = deferred<Group[]>()
+    getAvailableGroups.mockReturnValue(pending.promise)
+    const group = { id: 9, platform: 'openai' } as Group
+    setKeys({ ...createApiKey(), group_id: 9, group_ids: [9, 10], group })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    const button = wrapper.get('[data-testid="magpie-import-button"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    pending.resolve([group, { id: 10, platform: 'antigravity' } as Group])
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    const query = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(query.get('chat')).toBe(window.location.origin + '/v1')
+    expect(query.get('gemini')).toBe(window.location.origin + '/v1beta')
+    expect(query.has('catalog')).toBe(false)
   })
 
   it('waits for API address settings before allowing the handoff', async () => {
@@ -602,7 +647,7 @@ describe('user KeysView column settings', () => {
     await wrapper.get('#key-daily-quota').setValue('10.25')
     await wrapper.get('#key-form').trigger('submit')
     await flushPromises()
-    expect(createKey.mock.calls[0][7]).toEqual({ rate_limit_5h: 0, rate_limit_1d: 10.25, rate_limit_7d: 0 })
+    expect(createKey.mock.calls[0][8]).toEqual({ rate_limit_5h: 0, rate_limit_1d: 10.25, rate_limit_7d: 0 })
     wrapper.unmount()
   })
 
@@ -731,91 +776,44 @@ describe('user KeysView column settings', () => {
   })
 
   it.each([
-    { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
-    { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
-    { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },
-  ])('imports a $platform key to CC Switch after choosing $choice', async ({ platform, choice, app, webSocket }) => {
+    ['openai', 'Codex', 'http', 'codex', ''],
+    ['openai', 'Codex', 'websocket', 'codex', ''],
+    ['antigravity', 'Antigravity', '', 'agy', '/agy/antigravity'],
+    ['composite', 'Claude Code', '', 'claude', ''],
+    ['composite', 'Codex', 'http', 'codex', ''],
+    ['composite', 'Antigravity', '', 'agy', '/agy'],
+  ])('configures a %s key in the shared chooser for %s %s', async (platform, label, transport, app, suffix) => {
     listKeys.mockResolvedValueOnce({
       items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform } }],
-      total: 1,
-      page: 1,
-      page_size: 20,
-      pages: 1,
+      total: 1, page: 1, page_size: 20, pages: 1,
     })
     const wrapper = await mountView()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-
     try {
       const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
       await importButton.trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-      expect(open).not.toHaveBeenCalled()
-
       await importButton.trigger('click')
-      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-      expect(open).toHaveBeenCalledTimes(1)
-      expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')
-      const params = new URL(open.mock.calls[0][0] as string).searchParams
-      expect(params.get('app')).toBe(app)
-
-      if (webSocket === undefined) {
-        expect(params.get('endpoint')).toBe(`${window.location.origin}/antigravity`)
-        expect(params.has('config')).toBe(false)
-      } else {
-        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
-        const [, provider] = config.split('[model_providers.sub2api]\n')
-        expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
-        expect(provider).toContain(`base_url = "${window.location.origin}"`)
-        expect(provider).toContain('experimental_bearer_token = "sk-test-key"')
-      }
-    } finally {
-      open.mockRestore()
-      wrapper.unmount()
-    }
-  })
-
-  it.each([
-    { choice: 'claudeCode', app: 'claude' },
-    { choice: 'codexHttp', app: 'codex' },
-    { choice: 'geminiCli', app: 'gemini' },
-  ])('imports a composite key to CC Switch as $app after choosing $choice', async ({ choice, app }) => {
-    listKeys.mockResolvedValueOnce({
-      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Composite group', platform: 'composite' } }],
-      total: 1,
-      page: 1,
-      page_size: 20,
-      pages: 1,
-    })
-    const wrapper = await mountView()
-    const open = vi.spyOn(window, 'open').mockReturnValue(null)
-
-    try {
-      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      await flushPromises()
+      const dialog = wrapper.get('[role="dialog"]')
+      await dialog.findAll('button').find(b => b.text() === label)!.trigger('click')
+      if (transport) await dialog.get('[data-testid="ccs-codex-transport"]').setValue(transport)
       expect(open).not.toHaveBeenCalled()
-      const dialogText = wrapper.get('[role="dialog"]').text()
-      expect(dialogText).toContain('keys.ccsClientSelect.claudeCode')
-      expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
-      expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
-      expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
-
-      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      await getButtonByText(wrapper, 'keys.ccsImport.open').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
-      const params = new URL(open.mock.calls[0][0] as string).searchParams
-      expect(params.get('app')).toBe(app)
-
-      if (app === 'claude' || app === 'gemini') {
-        expect(params.get('endpoint')).toBe(window.location.origin)
-        expect(params.has('config')).toBe(false)
-      } else {
-        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
-        const [, provider] = config.split('[model_providers.sub2api]\n')
-        expect(provider).toContain('\nsupports_websockets = false\n')
-        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+      const url = new URL(String(open.mock.calls[0][0]))
+      expect(url.protocol).toBe('ccswitch:')
+      expect(url.searchParams.get('app')).toBe(app)
+      expect(url.searchParams.get('endpoint')).toBe('https://wanwuplus.com' + suffix)
+      expect(url.searchParams.get('homepage')).toBe(window.location.origin)
+      if (app === 'codex') {
+        const { config } = JSON.parse(atob(url.searchParams.get('config') || '')) as { config: string }
+        expect(config).toContain('supports_websockets = ' + (transport === 'websocket'))
+        expect(config).toContain('base_url = "https://wanwuplus.com"')
+        expect(config).toContain('experimental_bearer_token = "sk-test-key"')
       }
     } finally {
       open.mockRestore()
@@ -1759,9 +1757,14 @@ describe('user KeysView column settings', () => {
       await chooseProvider(wrapper, 'openai')
       expect(optionIds(wrapper)).toEqual([2])
       await chooseProvider(wrapper, 'domestic')
-      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
+      // The user sees OpenCode Go alongside DeepSeek, but fallback matching
+      // still needs the original platform and the selected group's real ID.
+      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6, 11])
+      expect(groupSelect(wrapper).props('options')).toContainEqual(
+        expect.objectContaining({ value: 11, platform: 'opencode_go' })
+      )
       await chooseProvider(wrapper, 'other')
-      expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 11, 12])
+      expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 12])
       expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
     })
 

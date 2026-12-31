@@ -19,7 +19,6 @@ function paramsFromDeeplink(deeplink: string): URLSearchParams {
 
 describe('ccswitchImport utils', () => {
   it.each([
-    ['claude-desktop', 'anthropic', 'claude-opus-4-8', '4.0.26'],
     ['dsh', 'deepseek', 'deepseek-chat', '4.0.26'],
     ['agy', 'openai', 'gpt-6-astra', '4.0.49'],
     ['agy', 'deepseek', 'deepseek-chat', '4.0.50'],
@@ -27,10 +26,6 @@ describe('ccswitchImport utils', () => {
     ['codex', 'openai', 'gpt-6-astra', undefined]
   ] as const)('states the released compatibility requirement for %s / %s / %s', (app, platform, model, expected) => {
     expect(ccSwitchMinimumVersion({ app, platform, model })).toBe(expected)
-  })
-
-  it('requires the version that introduced the optional Desktop Fable mapping', () => {
-    expect(ccSwitchMinimumVersion({ app: 'claude-desktop', fableModel: 'claude-fable-4-8' })).toBe('4.0.52')
   })
 
   it('deduplicates model endpoints and falls back to the fixed import gateway', () => {
@@ -98,42 +93,6 @@ describe('ccswitchImport utils', () => {
     apiKey: 'sk-test',
     usageScript: 'return true'
   }
-
-  it.each([
-    ['anthropic', 'anthropic', ''],
-    ['deepseek', 'openai_chat', ''],
-    ['openai', 'openai_responses', ''],
-    ['gemini', 'gemini_native', ''],
-    ['antigravity', 'gemini_native', '/antigravity']
-  ] as const)('imports the separate Desktop app for %s with its real model and upstream protocol', (platform, format, suffix) => {
-    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
-      ...baseInput, app: 'claude-desktop', platform, model: 'selected-model'
-    }))
-    expect(params.get('app')).toBe('claude-desktop')
-    expect(params.get('apiFormat')).toBe(format)
-    expect(params.get('model')).toBe('selected-model')
-    expect(params.get('endpoint')).toBe(CC_SWITCH_PROVIDER_API_BASE_URL + suffix)
-    expect(params.get('homepage')).toBe(baseInput.homepage)
-    expect(params.get('apiKey')).toBe(baseInput.apiKey)
-    expect(params.has('config')).toBe(false)
-  })
-
-  it('exports the four Desktop role overrides without inventing aliases for the upstream model', () => {
-    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
-      ...baseInput, app: 'claude-desktop', platform: 'deepseek', model: 'deepseek-chat',
-      sonnetModel: ' deepseek-flash ', opusModel: 'deepseek-pro', haikuModel: 'deepseek-fast', fableModel: 'deepseek-main'
-    }))
-    expect(params.get('model')).toBe('deepseek-chat')
-    expect(params.get('sonnetModel')).toBe('deepseek-flash')
-    expect(params.get('opusModel')).toBe('deepseek-pro')
-    expect(params.get('haikuModel')).toBe('deepseek-fast')
-    expect(params.get('fableModel')).toBe('deepseek-main')
-  })
-
-  it('allows native Anthropic Desktop discovery and rejects a missing model for routed formats', () => {
-    expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app: 'claude-desktop', platform: 'anthropic' })).not.toThrow()
-    expect(() => buildCcSwitchImportDeeplink({ ...baseInput, app: 'claude-desktop', platform: 'openai' })).toThrow('model is required')
-  })
 
   it('imports WorkBuddy using its full Chat Completions endpoint even for an OpenAI group', () => {
     const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
@@ -217,7 +176,6 @@ describe('ccswitchImport utils', () => {
     ['agy', 'openai', 'gpt-6-astra', '/agy'],
     ['agy', 'antigravity', 'claude-opus-4-8', '/agy/antigravity'],
     ['agy', 'antigravity', 'gemini-4-neon', '/agy/antigravity'],
-    ['claude-desktop', 'gemini', 'models/gemini-4-neon', ''],
     ['codex', 'openai', 'google/gemini-4-neon', ''],
     ['opencode', 'openai', 'Gemini-4-neon', '/v1'],
     ['workbuddy', 'openai', 'gemini-4-neon', '/v1/chat/completions'],

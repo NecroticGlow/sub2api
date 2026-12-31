@@ -640,24 +640,11 @@ func (s *adminServiceImpl) BatchUpdateLimits(ctx context.Context, userIDs []int6
 }
 
 func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, balance float64, operation string, notes string) (*User, error) {
-	if s.lottery != nil {
-		return s.updateUserBalanceLottery(ctx, userID, balance, operation, notes)
+	if s.entClient != nil {
+		return s.updateAdminBalance(ctx, userID, balance, operation, notes)
 	}
-	// 余额调整必须走原子接口：先读后整行写回会把并发的计费扣款覆盖掉。
-	var (
-		change BalanceChange
-		err    error
-	)
-	switch operation {
-	case "set":
-		change, err = s.userRepo.SetBalance(ctx, userID, balance)
-	case "add":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, balance)
-	case "subtract":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, -balance)
-	default:
-		return nil, fmt.Errorf("unsupported balance operation: %q", operation)
-	}
+	// In-memory repositories without an Ent transaction manager.
+	change, err := s.applyAdminBalance(ctx, userID, balance, operation, nil)
 	if errors.Is(err, ErrBalanceNegative) {
 		return nil, fmt.Errorf("balance cannot be negative, current balance: %.2f, requested operation would result in: %.2f", change.Old, change.New)
 	}
@@ -869,6 +856,20 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 // GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
+	if codeType == "gift" || codeType == "compensation" || codeType == "gift_expiry" {
+		gifts, err := s.giftHistory(ctx, userID)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		filtered := make([]RedeemCode, 0, len(gifts))
+		for _, g := range gifts {
+			if g.Type == codeType {
+				filtered = append(filtered, g)
+			}
+		}
+		totalPaid, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+		return mergeBalanceHistoryCodes(filtered, nil, params), int64(len(filtered)), totalPaid, err
+	}
 	if codeType == RedeemTypeAffiliateBalance || codeType == BalanceHistoryTypeAutoCredit {
 		var codes []RedeemCode
 		var total int64
@@ -923,13 +924,17 @@ func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID 
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	codes := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, params, autoCreditCodes)
+	gifts, err := s.giftHistory(ctx, userID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	codes := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, params, autoCreditCodes, gifts)
 
 	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return codes, redeemTotal + affiliateTotal + autoCreditTotal, totalRecharged, nil
+	return codes, redeemTotal + affiliateTotal + autoCreditTotal + int64(len(gifts)), totalRecharged, nil
 }
 
 func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {

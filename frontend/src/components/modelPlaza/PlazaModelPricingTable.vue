@@ -23,7 +23,7 @@
           </th>
           <th :colspan="sitePricesOnly ? 4 : 3" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
-              {{ t(sitePricesOnly ? 'modelPlaza.catalog.sitePrice' : effectiveRate > 1 ? 'modelPlaza.table.paidPriceByRate' : 'modelPlaza.table.paidPrice') }} · {{ paidCurrencyLabel }}
+              {{ t(sitePricesOnly || priceDisplay?.settlement ? 'modelPlaza.catalog.sitePrice' : effectiveRate > 1 ? 'modelPlaza.table.paidPriceByRate' : 'modelPlaza.table.paidPrice') }} · {{ paidCurrencyLabel }}
               <span v-if="hasTokenPricing" class="pz-unit ml-1 normal-case font-normal">{{ tokenUnitLabel }}</span>
             </div>
           </th>
@@ -108,7 +108,7 @@
                   platformBadgeLightClass(m.platform)
                 ]"
               >
-                {{ platformLabel(m.platform) }}
+                {{ userGroupName(platformLabel(m.platform)) }}
               </span>
               <span
                 v-if="billingMode(m) !== BILLING_MODE_TOKEN"
@@ -133,6 +133,7 @@
                 {{ t('modelPlaza.table.reasoningMultiplierBadge', { effort, multiplier }) }}
               </span>
             </div>
+            <PlazaRuleBadges class="mt-1.5" :rules="m.price_rules" :price-display="priceDisplay" />
             <div
               v-if="m.tariff_mode !== 'expression' && !sitePricesOnly && basePriceMultipliers.get(m)?.length"
               class="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] leading-4"
@@ -154,6 +155,7 @@
 
           <!-- 每档独立一行，缓存写入有多个时长时，其他三列仍与同档对齐。 -->
           <template v-if="m.tariff_mode === 'expression'"><td :colspan="sitePricesOnly ? 4 : 3" class="pz-cell px-3 py-2.5 font-medium">{{ t('modelPlaza.catalog.rulePricing') }}<span v-if="period" class="ml-2">{{ period.multiplier }}×</span></td></template>
+          <td v-else-if="!m.pricing && m.task_pricing?.length" :colspan="sitePricesOnly ? 4 : 3" class="pz-cell px-3 py-2.5 font-medium">{{ t('modelPlaza.taskPricing.title') }}</td>
           <template v-else-if="sitePricesOnly && billingMode(m) === BILLING_MODE_TOKEN">
             <td class="pz-cell site-price font-semibold">
               <span v-if="tier" class="mr-1 font-sans font-normal text-gray-500 dark:text-dark-400" :title="tierHint(m)">
@@ -392,10 +394,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import PlazaRuleBadges from './PlazaRuleBadges.vue'
 import { catalogCacheWrites, plazaClock, tierLabel, tokenIntervals } from './plazaCatalog'
 import { plazaPriceMultipliers, type PlazaPriceMultiplier } from '@/utils/plazaPriceMultipliers'
-import { formatPlazaPrice, plazaOfficialCurrency, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
-import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/userPlatformColors'
+import { formatPlazaNativePrice, formatPlazaPrice, plazaComparableOfficial, plazaCustomerCurrency, plazaOfficialCurrency, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
+import { platformAccentColor, platformBadgeLightClass, platformLabel, userGroupName } from '@/utils/userPlatformColors'
 import {
   BILLING_MODE_TOKEN,
   BILLING_MODE_IMAGE,
@@ -466,8 +469,8 @@ const sortedModels = computed(() => {
     const ta = billingMode(a) === BILLING_MODE_TOKEN
     const tb = billingMode(b) === BILLING_MODE_TOKEN
     if (ta !== tb) return ta ? -1 : 1
-    const pa = a.official_pricing?.output_price ?? null
-    const pb = b.official_pricing?.output_price ?? null
+    const pa = plazaComparableOfficial(a.official_pricing?.output_price, a.official_pricing?.currency, props.priceDisplay?.settlement) ?? null
+    const pb = plazaComparableOfficial(b.official_pricing?.output_price, b.official_pricing?.currency, props.priceDisplay?.settlement) ?? null
     if (pa != null && pb != null && pa !== pb) return pb - pa
     if (pa != null && pb == null) return -1
     if (pa == null && pb != null) return 1
@@ -477,7 +480,7 @@ const sortedModels = computed(() => {
 
 // Rates/currency do not enter this comparison; the existing paid cells already
 // apply them. Key by model object to keep equal names on different platforms apart.
-const basePriceMultipliers = computed(() => new Map(props.models.map(m => [m, plazaPriceMultipliers(m)])))
+const basePriceMultipliers = computed(() => new Map(props.models.map(m => [m, plazaPriceMultipliers(m, props.priceDisplay?.settlement)])))
 function multiplierText(value: PlazaPriceMultiplier): string {
   const format = (n: number) => Number(n.toPrecision(6)).toString()
   return Math.abs(value.max - value.min) < 0.0001
@@ -498,12 +501,14 @@ function billingModeLabel(m: PlazaModel): string {
   const mode = billingMode(m)
   if (mode === BILLING_MODE_IMAGE) return t('modelPlaza.table.perImage')
   if (mode === BILLING_MODE_VIDEO) return t('modelPlaza.table.perSecond')
-  return t('modelPlaza.table.perRequest')
+  return t(m.price_unit ? 'modelPlaza.table.billedPer.' + m.price_unit : 'modelPlaza.table.perRequest')
 }
 
 /** 价格统一保底 2 位小数,更长的有效小数原样保留。 */
-const paidCurrencyLabel = computed(() => props.priceDisplay?.settings.customer_currency ?? t('modelPlaza.currency.credits'))
-const officialCurrencyLabel = computed(() => [...new Set(props.models.map(m => plazaOfficialCurrency(m, props.priceDisplay)))].join(' / ') || 'USD')
+const paidCurrencyLabel = computed(() => plazaCustomerCurrency(props.priceDisplay) ?? t('modelPlaza.currency.credits'))
+const nativeOfficialCurrency = (m: PlazaModel) => m.official_pricing?.currency === 'CNY' ? 'CNY' : 'USD'
+const officialCurrencyLabel = computed(() => [...new Set(props.models.map(m => props.priceDisplay?.settlement
+  ? nativeOfficialCurrency(m) : plazaOfficialCurrency(m, props.priceDisplay)))].join(' / ') || 'USD')
 
 /** 表格行:每个模型一行标准价;配置了分时倍率的模型再按时段各加一行。 */
 interface PlazaRow {
@@ -570,7 +575,8 @@ function paidRequestPrice(m: PlazaModel, value: number | null | undefined, perio
 /** 官方参考价不乘倍率；数字本身是人民币计价（国模基准）时按 CNY 原数展示，不再换算。 */
 function official(m: PlazaModel, value: number | null | undefined): string {
   if (value == null) return '-'
-  const valueCurrency = m.official_pricing?.currency === 'CNY' ? 'CNY' : 'USD'
+  const valueCurrency = nativeOfficialCurrency(m)
+  if (props.priceDisplay?.settlement) return formatPlazaNativePrice(value, tokenScale.value, valueCurrency)
   return formatPlazaPrice(value, tokenScale.value, 'usd', props.priceDisplay, plazaOfficialCurrency(m, props.priceDisplay), valueCurrency)
 }
 
@@ -579,7 +585,7 @@ function perUnitSuffix(m: PlazaModel): string {
   const mode = billingMode(m)
   if (mode === BILLING_MODE_IMAGE) return t('modelPlaza.table.perUnitImage')
   if (mode === BILLING_MODE_VIDEO) return t('modelPlaza.table.perUnitSecond')
-  return t('modelPlaza.table.perUnitRequest')
+  return t(m.price_unit ? 'modelPlaza.table.perUnits.' + m.price_unit : 'modelPlaza.table.perUnitRequest')
 }
 
 function hasCachePricing(m: PlazaModel): boolean {

@@ -54,6 +54,9 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient,
 	if err := svc.refreshPriceCatalog(context.Background()); err != nil {
 		return nil, err
 	}
+	if err := svc.refreshBenchmarks(context.Background()); err != nil {
+		println("[Service] Warning: Benchmark snapshot load failed:", err.Error())
+	}
 	if err := svc.Initialize(); err != nil {
 		// Pricing service initialization failure should not block startup, use fallback prices
 		println("[Service] Warning: Pricing service initialization failed:", err.Error())
@@ -98,6 +101,7 @@ func ProvideAuthService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	lottery *LotteryService,
 	mcpOAuthService *MCPOAuthService,
+	subsiteService *SubsiteService,
 ) *AuthService {
 	svc := NewAuthService(
 		entClient,
@@ -120,6 +124,8 @@ func ProvideAuthService(
 	if mcpOAuthService != nil {
 		svc.SetMCPGrantRevoker(mcpOAuthService)
 	}
+	// Subsite openings reuse the platform captcha verifier.
+	subsiteService.SetCaptchaVerifier(svc)
 	return svc
 }
 
@@ -291,8 +297,6 @@ func ProvideOpenAIQuotaAutoResetService(
 }
 
 func ProvideAccountUsageService(
-	claudeTokenProvider *ClaudeTokenProvider,
-	idempotency *IdempotencyCoordinator,
 	accountRepo AccountRepository,
 	usageLogRepo UsageLogRepository,
 	usageFetcher ClaudeUsageFetcher,
@@ -321,8 +325,6 @@ func ProvideAccountUsageService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
-	service.claudeTokenProvider = claudeTokenProvider
-	service.claudeResetIdempotency = idempotency
 	service.SetCodexQuotaOverdraftCoordinator(openAIGatewayService.codexQuotaOverdraftCoordinator(tlsFPProfileService))
 	if opsService != nil {
 		service.opsMonitoring = opsService
@@ -815,12 +817,6 @@ func ProvideGeminiCachedContentService(repo GeminiCachedContentRepository, compa
 // ProvideSupportTicketService builds the ticket service with the AI
 // pre-review hook attached; the engine reads tickets through the repository,
 // so there is no service-to-service cycle.
-// ProvideScheduledTestServiceWithSettings gives Wire a concrete dependency;
-// the optional argument of the public provider remains compatible with callers.
-func ProvideScheduledTestServiceWithSettings(planRepo ScheduledTestPlanRepository, resultRepo ScheduledTestResultRepository, templateRepo QualityRuleTemplateRepository, accountTests *AccountTestService, settings SettingRepository) *ScheduledTestService {
-	return ProvideScheduledTestService(planRepo, resultRepo, templateRepo, accountTests, settings)
-}
-
 func ProvideScheduledTestService(
 	planRepo ScheduledTestPlanRepository,
 	resultRepo ScheduledTestResultRepository,
@@ -838,6 +834,11 @@ func ProvideScheduledTestService(
 		svc.qualityModels = svc.accountQualityModels
 	}
 	return svc
+}
+
+// ProvideScheduledTestServiceWithSettings gives Wire a fixed settings dependency.
+func ProvideScheduledTestServiceWithSettings(planRepo ScheduledTestPlanRepository, resultRepo ScheduledTestResultRepository, templateRepo QualityRuleTemplateRepository, accountTests *AccountTestService, settings SettingRepository) *ScheduledTestService {
+	return ProvideScheduledTestService(planRepo, resultRepo, templateRepo, accountTests, settings)
 }
 
 // ProvideScheduledTestRunnerService creates and starts ScheduledTestRunnerService.
@@ -1152,12 +1153,12 @@ var ProviderSet = wire.NewSet(
 	NewProxyService,
 	NewLotteryService,
 	ProvideRedeemService,
-	NewCatfkService,
+	ProvideCatfkService,
 	NewPromoService,
 	ProvideUsageService,
 	NewDashboardService,
 	ProvidePricingService,
-	NewBillingService,
+	ProvideBillingService,
 	ProvideBillingCacheService,
 	NewAnnouncementService,
 	ProvideAdminService,
@@ -1272,6 +1273,7 @@ var ProviderSet = wire.NewSet(
 	ProvidePublicTransitService,
 	NewModelPricingResolver,
 	NewModelPlazaPerformanceService,
+	NewCustomUpstreamService,
 	NewModelPlazaService,
 	ProvideContentModerationService,
 	NewAffiliateService,
